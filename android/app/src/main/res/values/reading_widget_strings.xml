@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reading_widget_title">Recently read</string>
+    <string name="reading_widget_cover_name">Reading history · Covers</string>
+    <string name="reading_widget_list_name">Reading history · List</string>
+    <string name="reading_widget_description">Comics and reading progress. Tap to open Duo Manga.</string>
+    <string name="reading_widget_open">Open Duo Manga to view comics.</string>
+    <string name="reading_widget_continue">Continue reading</string>
+    <string name="reading_widget_chapter_progress">Chapter %1$d%% read</string>
+    <string name="reading_widget_preview_covers">Covers</string>
+    <string name="reading_widget_preview_list">List</string>
+    <string name="reading_widget_following">Following</string>
+    <string name="reading_widget_following_cover">Following · Covers</string>
+    <string name="reading_widget_following_list">Following · List</string>
+    <string name="reading_widget_updates">Latest check</string>
+    <string name="reading_widget_updates_cover">Latest check · Covers</string>
+    <string name="reading_widget_updates_list">Latest check · List</string>
+    <string name="reading_widget_local">Local comics</string>
+    <string name="reading_widget_local_cover">Local comics · Covers</string>
+    <string name="reading_widget_local_list">Local comics · List</string>
+</resources>

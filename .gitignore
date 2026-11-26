@@ -1,0 +1,73 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+add_translation.py
+
+*/*/generated_*
+*/*/Generated*
+.serena/
+DEVELOPMENT_RULES.local.md
+docs/
+data.venera
+/android/key.properties
+/android/keystore.jks
+
+/server/target/
+
+
+.claude
+CLAUDE.md
+.playwright-cli/
+.codegraph/
+.superpowers/
+venera-sign-v2.0.2/
+
+app_chapters_raw.json
+
+# Icon generation scratch dir (scripts, source images, build log)
+.icon_work/
+
+# 雙屏漫畫：編譯好的 APK 只放 GitHub Release，不進倉庫
+/dist/
