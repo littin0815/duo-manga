@@ -1,0 +1,313 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:venera/components/components.dart';
+import 'package:venera/foundation/app.dart';
+import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/context.dart';
+import 'package:venera/foundation/dual_screen.dart';
+import 'package:venera/foundation/favorites.dart';
+import 'package:venera/foundation/history.dart';
+import 'package:venera/foundation/log.dart';
+import 'package:venera/pages/comic_details_page/comic_page.dart';
+
+/// 雙屏掌機：不在閱讀頁時，另一個螢幕顯示書架（最近閱讀、收藏）。
+/// 點書架上的漫畫，就在主畫面打開那本漫畫的詳情頁；長按可以拖曳調整位置；
+/// 收藏分頁可以選只顯示某一個收藏資料夾。
+///
+/// 閱讀頁打開時，另一個螢幕切換成閱讀（見 reader.dart）；閱讀頁關閉時再呼叫
+/// [show] 回到書架。
+class DualScreenShelf {
+  DualScreenShelf._();
+
+  /// 書架上每個分頁最多幾本。
+  static const _maxItems = 60;
+
+  /// 封面縮小後的寬度（實際像素），夠下螢幕的格子用就好。
+  static const _coverWidth = 240;
+
+  static const _background = 0xFF141218;
+
+  /// 使用者自己排的順序：{分頁代號: [漫畫代號...]}。
+  static const _orderSetting = 'dualShelfOrder';
+
+  /// 收藏分頁要顯示的資料夾；null 是全部。
+  static const _folderSetting = 'dualShelfFolder';
+
+  /// 最近閱讀裡被隱藏的漫畫。
+  static const _hiddenSetting = 'dualShelfHidden';
+
+  /// 最近閱讀的分頁標籤連點 8 下後為 true：隱藏的漫畫暫時顯示在最上面；
+  /// 切到別的分頁或進閱讀頁就又藏起來。
+  static bool _reveal = false;
+
+  /// (分頁代號, 標題, 漫畫)
+  static final _tabs = <(String, String, List<Comic>)>[];
+
+  static Set<String> get _hidden {
+    final v = appdata.settings[_hiddenSetting];
+    return v is List ? {for (final e in v) e.toString()} : <String>{};
+  }
+
+  static void _setHidden(Comic comic, bool hide) {
+    final hidden = _hidden;
+    final key = _comicKey(comic);
+    if (hide ? !hidden.add(key) : !hidden.remove(key)) return;
+    appdata.settings[_hiddenSetting] = hidden.toList();
+    appdata.saveData();
+    hiddenChanges.value++;
+  }
+
+  /// 隱藏清單變動時遞增（首頁的歷史和另一個螢幕的書架共用同一份清單）。
+  static final hiddenChanges = ValueNotifier<int>(0);
+
+  /// 這本漫畫是否在最近閱讀裡被隱藏。
+  static bool isHidden(Comic comic) => _hidden.contains(_comicKey(comic));
+
+  /// 首頁的歷史長按隱藏／取消隱藏；另一個螢幕的書架也跟著更新。
+  static void setHidden(Comic comic, bool hide) {
+    _setHidden(comic, hide);
+    if (DualScreen.available && !_reading) unawaited(_refresh());
+  }
+
+  /// 每次重新整理書架就遞增；舊的封面載入發現自己被取代就停下來。
+  static int _generation = 0;
+
+  static bool _reading = false;
+
+  static bool _listening = false;
+
+  static Timer? _refreshTimer;
+
+  /// App 啟動、閱讀頁關閉時呼叫：另一個螢幕顯示書架。
+  static Future<void> show() async {
+    if (!DualScreen.available) return;
+    _reading = false;
+    _listen();
+    DualScreen.onShelf = _onShelfEvent;
+    await DualScreen.open();
+    // 書架跟著裝置平常的方向，不套用閱讀頁的旋轉
+    await DualScreen.setUserTurns(0);
+    await _refresh();
+  }
+
+  /// 閱讀頁打開時呼叫：書架讓位給閱讀畫面，也停止背景重新整理。
+  static void enterReader() {
+    _reading = true;
+    _reveal = false;
+    _generation++;
+    _refreshTimer?.cancel();
+  }
+
+  /// 閱讀紀錄或收藏變動時，延遲一點再重新整理（避免一次改很多筆時一直重整）。
+  static void _listen() {
+    if (_listening) return;
+    _listening = true;
+    HistoryManager().addListener(_scheduleRefresh);
+    LocalFavoritesManager().addListener(_scheduleRefresh);
+  }
+
+  static void _scheduleRefresh() {
+    if (_reading) return;
+    _refreshTimer?.cancel();
+    _refreshTimer = Timer(const Duration(seconds: 1), () {
+      if (!_reading) _refresh();
+    });
+  }
+
+  static String _comicKey(Comic c) => '${c.sourceKey}|${c.id}';
+
+  static String? get _folder {
+    final f = appdata.settings[_folderSetting];
+    if (f is! String) return null;
+    // 資料夾被刪掉或改名了就回到全部
+    return LocalFavoritesManager().existsFolder(f) ? f : null;
+  }
+
+  static String _favoritesTabId(String? folder) => 'fav:${folder ?? '*'}';
+
+  /// 套用使用者排的順序：沒排過的（例如剛讀的）放最前面，照原本的順序；
+  /// 排過的照使用者的順序接在後面。
+  static List<Comic> _applyOrder(String tabId, List<Comic> comics) {
+    final stored = appdata.settings[_orderSetting];
+    final order = stored is Map && stored[tabId] is List
+        ? (stored[tabId] as List).map((e) => e.toString()).toList()
+        : const <String>[];
+    if (order.isEmpty) return comics;
+    final byKey = {for (final c in comics) _comicKey(c): c};
+    final ordered = <Comic>[];
+    for (final k in order) {
+      final c = byKey.remove(k);
+      if (c != null) ordered.add(c);
+    }
+    final fresh = comics.where((c) => byKey.containsKey(_comicKey(c)));
+    return [...fresh, ...ordered];
+  }
+
+  static void _saveOrder(String tabId, List<Comic> comics) {
+    final stored = appdata.settings[_orderSetting];
+    final map = stored is Map
+        ? Map<String, dynamic>.from(stored)
+        : <String, dynamic>{};
+    map[tabId] = comics.map(_comicKey).toList();
+    appdata.settings[_orderSetting] = map;
+    appdata.saveData();
+  }
+
+  static Future<void> _refresh() async {
+    final generation = ++_generation;
+    List<Comic> recent = const [];
+    List<Comic> favorites = const [];
+    List<String> folders = const [];
+    final folder = _folder;
+    try {
+      recent = HistoryManager().getRecent();
+    } catch (e) {
+      Log.error('DualScreenShelf', 'Failed to load history: $e');
+    }
+    try {
+      final manager = LocalFavoritesManager();
+      folders = manager.folderNames;
+      if (folder != null) {
+        // 單一資料夾：照資料夾自己的排序
+        favorites = manager.getFolderComics(folder);
+      } else {
+        final all = manager.getAllComics();
+        // 最新收藏的在前
+        all.sort((a, b) => b.time.compareTo(a.time));
+        favorites = all;
+      }
+    } catch (e) {
+      Log.error('DualScreenShelf', 'Failed to load favorites: $e');
+    }
+    final favId = _favoritesTabId(folder);
+    // 最近閱讀：隱藏的拿掉；連點 8 下顯示時放在最上面
+    final hidden = _hidden;
+    final orderedRecent = _applyOrder('recent', recent);
+    final shownRecent = [
+      if (_reveal) ...orderedRecent.where((c) => hidden.contains(_comicKey(c))),
+      ...orderedRecent.where((c) => !hidden.contains(_comicKey(c))),
+    ];
+    _tabs
+      ..clear()
+      ..add((
+        'recent',
+        '最近閱讀',
+        shownRecent.take(_maxItems).toList(),
+      ))
+      ..add((
+        favId,
+        folder ?? '收藏',
+        _applyOrder(favId, favorites).take(_maxItems).toList(),
+      ));
+
+    await DualScreen.showShelf(
+      [
+        for (final (id, title, comics) in _tabs)
+          {
+            'title': title,
+            'items': [
+              for (final c in comics)
+                {
+                  'title': c.title,
+                  'subtitle': (c.subtitle ?? '').trim(),
+                  if (id == 'recent' && hidden.contains(_comicKey(c)))
+                    'hidden': true,
+                },
+            ],
+            if (id.startsWith('fav:')) ...{
+              'folders': folders,
+              'folder': folder,
+            },
+          },
+      ],
+      background: _background,
+    );
+
+    // 封面一張一張載入、送過去；書架被重新整理或進了閱讀頁就停。
+    // 用漫畫本身找目前的位置，使用者在載入途中拖曳換位也不會送錯格。
+    for (var t = 0; t < _tabs.length; t++) {
+      final comics = _tabs[t].$3;
+      for (final comic in [...comics]) {
+        if (generation != _generation) return;
+        final provider = findImageProvider(comic);
+        if (provider == null) continue;
+        try {
+          final (pixels, width, height) = await DualScreen.decodeImage(
+            ResizeImage(provider, width: _coverWidth, allowUpscaling: false),
+            timeout: const Duration(seconds: 20),
+          );
+          if (generation != _generation) return;
+          final index = comics.indexOf(comic);
+          if (index < 0) continue;
+          await DualScreen.showShelfCover(t, index, pixels, width, height);
+        } catch (e) {
+          // 單一封面失敗就略過，書架上那格顯示書名
+        }
+      }
+    }
+  }
+
+  static void _onShelfEvent(String kind, Map<String, dynamic> args) {
+    int arg(String name) => (args[name] as num?)?.toInt() ?? 0;
+    switch (kind) {
+      case 'shelfOpen':
+        _open(arg('dx'), arg('dy'));
+      case 'shelfMove':
+        _move(arg('dx'), arg('dy'), arg('to'));
+      case 'shelfHide':
+        // 最近閱讀第 dy 本：hide 為 true 隱藏，false 取消隱藏
+        final tab = arg('dx'), index = arg('dy');
+        if (tab < 0 || tab >= _tabs.length) return;
+        final comics = _tabs[tab].$3;
+        if (index < 0 || index >= comics.length) return;
+        _setHidden(comics[index], args['hide'] == true);
+        unawaited(_refresh());
+      case 'shelfReveal':
+        _reveal = true;
+        unawaited(_refresh());
+      case 'shelfConceal':
+        if (!_reveal) return;
+        _reveal = false;
+        unawaited(_refresh());
+      case 'shelfFolder':
+        // dx 是資料夾在清單裡的位置，-1 是全部
+        final index = arg('dx');
+        final folders = LocalFavoritesManager().folderNames;
+        appdata.settings[_folderSetting] =
+            index >= 0 && index < folders.length ? folders[index] : null;
+        appdata.saveData();
+        unawaited(_refresh());
+    }
+  }
+
+  /// 另一個螢幕上把第 [tab] 個分頁的第 [from] 本拖到第 [to] 個位置
+  /// （另一個螢幕已經自己換好了，這裡只記下來）。
+  static void _move(int tab, int from, int to) {
+    if (tab < 0 || tab >= _tabs.length) return;
+    final (id, _, comics) = _tabs[tab];
+    if (from < 0 || from >= comics.length) return;
+    to = to.clamp(0, comics.length - 1);
+    if (from == to) return;
+    final comic = comics.removeAt(from);
+    comics.insert(to, comic);
+    _saveOrder(id, comics);
+  }
+
+  /// 另一個螢幕上點了書架的第 [tab] 個分頁、第 [index] 本漫畫。
+  static void _open(int tab, int index) {
+    if (tab < 0 || tab >= _tabs.length) return;
+    final comics = _tabs[tab].$3;
+    if (index < 0 || index >= comics.length) return;
+    final comic = comics[index];
+    App.mainNavigatorKey?.currentContext?.to(
+      () => ComicPage(
+        id: comic.id,
+        sourceKey: comic.sourceKey,
+        cover: comic.cover,
+        title: comic.title,
+      ),
+    );
+  }
+}

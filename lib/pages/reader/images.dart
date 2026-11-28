@@ -232,7 +232,10 @@ class _ReaderImagesState extends State<_ReaderImages> {
           ),
         );
       } else {
-        _syncDualScreenStatus('連續捲動模式不支援雙屏\n請在閱讀設定把閱讀模式改成翻頁');
+        // 由上往下的連續捲動：另一個螢幕接著顯示下面的內容（見 _ContinuousDual）
+        if (reader.mode != ReaderMode.continuousTopToBottom) {
+          _syncDualScreenStatus('橫向連續捲動不支援雙屏\n請改用由上往下的連續捲動或翻頁模式');
+        }
         return _ContinuousMode(
           key: Key('${reader.mode.key}_${reader.showChapterCommentsAtEnd}'),
         );

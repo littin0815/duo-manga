@@ -9,6 +9,7 @@ import 'package:venera/foundation/comic_collection_store.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/consts.dart';
 import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/home_layout.dart';
@@ -659,25 +660,93 @@ class _HistoryState extends State<_History> {
     }
   }
 
+  /// 標題連點 8 下後為 true：隱藏的漫畫暫時顯示在最前面；離開首頁就又藏起來。
+  bool _reveal = false;
+  int _titleTaps = 0;
+  Timer? _titleTapTimer;
+
+  void _onHiddenChange() {
+    if (mounted) setState(() {});
+  }
+
+  /// 點標題：等一下看還有沒有連點。只點一下照常打開歷史頁；連點 8 下顯示隱藏的漫畫。
+  void _onTitleTap() {
+    _titleTaps++;
+    _titleTapTimer?.cancel();
+    if (_titleTaps >= 8) {
+      _titleTaps = 0;
+      setState(() => _reveal = true);
+      return;
+    }
+    _titleTapTimer = Timer(const Duration(milliseconds: 400), () {
+      // 停下來了還沒滿 8 下：當作一般的點，打開歷史頁
+      _titleTaps = 0;
+      if (mounted) context.to(() => const HistoryPage());
+    });
+  }
+
+  void _showHideMenu(History comic) {
+    final hidden = DualScreenShelf.isHidden(comic);
+    showDialog(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(
+          comic.title,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        children: [
+          SimpleDialogOption(
+            onPressed: () {
+              Navigator.of(context).pop();
+              DualScreenShelf.setHidden(comic, !hidden);
+            },
+            child: Text(hidden ? '取消隱藏' : '隱藏').paddingVertical(8),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消').paddingVertical(8),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void initState() {
     history = HistoryManager().getRecent();
     count = HistoryManager().count();
     HistoryManager().addListener(onHistoryChange);
     DataSync().addListener(onHistoryChange);
+    DualScreenShelf.hiddenChanges.addListener(_onHiddenChange);
     super.initState();
   }
 
   @override
+  void deactivate() {
+    _reveal = false;
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
+    _titleTapTimer?.cancel();
     HistoryManager().removeListener(onHistoryChange);
     DataSync().removeListener(onHistoryChange);
+    DualScreenShelf.hiddenChanges.removeListener(_onHiddenChange);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final tileSize = _homeComicTileSize(context);
+    // 隱藏的拿掉；連點 8 下顯示時放在最前面
+    final hiddenOnes = history.where(DualScreenShelf.isHidden).toList();
+    final shown = [
+      if (_reveal) ...hiddenOnes,
+      ...history.where((c) => !DualScreenShelf.isHidden(c)),
+    ];
+    final shownCount = _reveal ? count : count - hiddenOnes.length;
     return SliverToBoxAdapter(
       child: _HomeSectionSurface(
         child: Column(
@@ -687,45 +756,52 @@ class _HistoryState extends State<_History> {
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(8),
               ),
-              onTap: () => context.to(() => const HistoryPage()),
+              onTap: _onTitleTap,
               child: SizedBox(
                 height: 56,
                 child: Row(
                   children: [
                     _homeSectionIcon(context, Icons.history_rounded),
                     const SizedBox(width: 12),
-                    _HomeSectionTitle(title: 'History'.tl, count: count),
+                    _HomeSectionTitle(title: 'History'.tl, count: shownCount),
                     _homeChevron(context),
                   ],
                 ).paddingHorizontal(16),
               ),
             ),
-            if (history.isNotEmpty)
+            if (shown.isNotEmpty)
               SizedBox(
                 height: tileSize.height + 4,
                 child: ListView.builder(
                   scrollDirection: Axis.horizontal,
-                  itemCount: history.length,
+                  itemCount: shown.length,
                   itemBuilder: (context, index) {
+                    final comic = shown[index];
                     final heroID =
-                        'home:history:${history[index].type.value}:${history[index].id}';
-                    return SimpleComicTile(
-                      comic: history[index],
+                        'home:history:${comic.type.value}:${comic.id}';
+                    final tile = SimpleComicTile(
+                      comic: comic,
                       heroID: heroID,
                       width: tileSize.width,
                       height: tileSize.height,
+                      onLongPress: () => _showHideMenu(comic),
                       onTap: () {
+                        setState(() => _reveal = false);
                         context.to(
                           () => ComicPage(
-                            id: history[index].id,
-                            sourceKey: history[index].type.sourceKey,
-                            cover: history[index].cover,
-                            title: history[index].title,
+                            id: comic.id,
+                            sourceKey: comic.type.sourceKey,
+                            cover: comic.cover,
+                            title: comic.title,
                             heroID: heroID,
                           ),
                         );
                       },
                     ).paddingHorizontal(8).paddingVertical(2);
+                    // 隱藏的（連點 8 下才看得到）變暗，和一般的區分
+                    return DualScreenShelf.isHidden(comic)
+                        ? Opacity(opacity: 0.4, child: tile)
+                        : tile;
                   },
                 ),
               ).paddingHorizontal(8).paddingBottom(16),

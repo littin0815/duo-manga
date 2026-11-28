@@ -10,11 +10,14 @@ class SimpleComicTile extends StatelessWidget {
     this.showFavorite = false,
     this.width = 98,
     this.height = 136,
+    this.onLongPress,
   });
 
   final Comic comic;
 
   final void Function()? onTap;
+
+  final void Function()? onLongPress;
 
   final bool withTitle;
 
@@ -170,6 +173,10 @@ class SimpleComicTile extends StatelessWidget {
           },
       child: child,
     );
+
+    if (onLongPress != null) {
+      child = GestureDetector(onLongPress: onLongPress, child: child);
+    }
 
     if (withTitle) {
       child = Column(

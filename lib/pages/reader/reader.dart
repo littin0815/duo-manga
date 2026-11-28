@@ -29,6 +29,7 @@ import 'package:venera/foundation/comic_state_repository.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/consts.dart';
 import 'package:venera/foundation/dual_screen.dart';
+import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/eink_screen.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/gallery_layout.dart';
@@ -395,6 +396,7 @@ class _ReaderState extends State<Reader>
       }
     });
     ImageTranslationService.instance.addListener(_onPageTranslated);
+    DualScreenShelf.enterReader();
     unawaited(DualScreen.open().then((_) => DualScreen.setUserTurns(dualTurns)));
     super.initState();
   }
@@ -509,7 +511,8 @@ class _ReaderState extends State<Reader>
     stopVolumeEvent();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();
-    unawaited(DualScreen.close());
+    // 離開閱讀頁：另一個螢幕回到書架
+    unawaited(DualScreenShelf.show());
     super.dispose();
   }
 
@@ -616,9 +619,10 @@ class _ReaderState extends State<Reader>
 
   void cycleDualRotation() {
     setState(() {
+      // 依序：不旋轉 → 逆轉 90°（3）→ 順轉 90°（1）→ 不旋轉
       dualTurns = switch (dualTurns) {
-        0 => 1,
-        1 => 3,
+        0 => 3,
+        3 => 1,
         _ => 0,
       };
     });

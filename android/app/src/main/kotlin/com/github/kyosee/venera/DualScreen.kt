@@ -38,8 +38,11 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
     private var secondaryReady = false
     private var presentation: SecondaryPresentation? = null
 
-    /** 第二個引擎還沒準備好時，先記住最後一次要顯示的內容。 */
-    private var pendingShow: Any? = null
+    /**
+     * 第二個引擎還沒準備好時，要顯示的內容先排隊，準備好再依序送出
+     * （書架會連續送清單和很多張封面，不能只留最後一則）。
+     */
+    private val pendingShow = ArrayList<Any?>()
     private var wantOpen = false
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -166,13 +169,17 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
                     (call.arguments as? Map<*, *>)?.let { a ->
                         Log.i(tag, "show keys=${a.keys} ready=$secondaryReady presentation=${presentation != null}")
                     }
-                    pendingShow = call.arguments
-                    if (secondaryReady) secondaryChannel?.invokeMethod("show", call.arguments)
+                    if (secondaryReady) {
+                        secondaryChannel?.invokeMethod("show", call.arguments)
+                    } else {
+                        pendingShow.add(call.arguments)
+                        if (pendingShow.size > 300) pendingShow.removeAt(0)
+                    }
                     res.success(null)
                 }
                 "close" -> {
                     wantOpen = false
-                    pendingShow = null
+                    pendingShow.clear()
                     dismissPresentation()
                     res.success(null)
                 }
@@ -227,7 +234,8 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
                 "ready" -> {
                     secondaryReady = true
                     sendRotation(force = true)
-                    pendingShow?.let { channel.invokeMethod("show", it) }
+                    for (msg in pendingShow) channel.invokeMethod("show", msg)
+                    pendingShow.clear()
                 }
                 // 另一個螢幕的點擊、滑動，轉給主程式翻頁
                 "gesture" -> mainChannel.invokeMethod("gesture", call.arguments)
@@ -286,6 +294,9 @@ private class SecondaryPresentation(
             addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             // 不搶焦點：手把、按鍵永遠送到主畫面；觸控照樣收得到
             addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            // 只有 NOT_FOCUSABLE 的視窗會被排在鍵盤上面，把下螢幕的鍵盤蓋住；
+            // 加上 ALT_FOCUSABLE_IM 讓鍵盤疊在書架上面，主畫面才打得了字
+            addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         }
         val v = FlutterView(context)
         setContentView(v)

@@ -42,6 +42,76 @@ class DualScreen {
   /// 類比搖桿（-1..1，裝置平常拿法的方向；x 向右、y 向下為正）。
   static void Function(double x, double y)? onStick;
 
+  /// 另一個螢幕的書架事件：shelfOpen（點一本）、shelfMove（拖曳換位）、
+  /// shelfFolder（選收藏資料夾）。
+  static void Function(String kind, Map<String, dynamic> args)? onShelf;
+
+  /// 在另一個螢幕顯示書架。[tabs] 是 [{title, items: [{title, subtitle}]}]，
+  /// 封面之後用 [showShelfCover] 一張一張補上。
+  static Future<void> showShelf(
+    List<Map<String, Object?>> tabs, {
+    required int background,
+  }) async {
+    if (!_open) return;
+    // 之後閱讀頁的圖要重新送，不能被「同一張圖不重送」擋掉
+    _shownKey = 'shelf';
+    _request++;
+    epoch++;
+    await _send({'shelf': tabs, 'background': background});
+  }
+
+  /// 另一個螢幕每次改顯示別的東西（書架、翻頁模式的圖、訊息）就遞增；
+  /// 連續捲動送過去的圖因此作廢，要重新送。
+  static int epoch = 0;
+
+  /// 連續捲動：另一個螢幕上每張圖的位置（實際像素）。
+  /// [layout] 是 {items: [[key, left, top, width, height]...], keep: [key...], scale}。
+  static Future<void> showScroll(
+    Map<String, Object?> layout, {
+    required int background,
+  }) async {
+    if (!_open) return;
+    _shownKey = 'scroll';
+    await _send({'scroll': layout, 'background': background});
+  }
+
+  /// 連續捲動：送一張圖過去，之後位置更新只用 [key] 指它。
+  static Future<void> showScrollImage(
+    String key,
+    Uint8List pixels,
+    int width,
+    int height,
+  ) async {
+    if (!_open) return;
+    await _send({
+      'scrollImage': {
+        'key': key,
+        'pixels': pixels,
+        'width': width,
+        'height': height,
+      },
+    });
+  }
+
+  static Future<void> showShelfCover(
+    int tab,
+    int index,
+    Uint8List pixels,
+    int width,
+    int height,
+  ) async {
+    if (!_open || _shownKey != 'shelf') return;
+    await _send({
+      'shelfCover': {
+        'tab': tab,
+        'index': index,
+        'pixels': pixels,
+        'width': width,
+        'height': height,
+      },
+    });
+  }
+
   /// 主畫面相對平常拿法被系統轉了幾個 90°（順時針）。
   static int displayTurns = 0;
 
@@ -74,6 +144,9 @@ class DualScreen {
           ? (call.arguments as Map).cast<String, dynamic>()
           : const <String, dynamic>{};
       switch (call.method) {
+        case 'gesture'
+            when (args['kind'] as String? ?? '').startsWith('shelf'):
+          onShelf?.call(args['kind'] as String, args);
         case 'gesture':
           onGesture?.call(
             args['kind'] as String? ?? 'tap',
@@ -109,6 +182,7 @@ class DualScreen {
     if (!available || _open) return;
     _open = true;
     _shownKey = null;
+    epoch++;
     try {
       await _channel.invokeMethod('open');
     } catch (e) {
@@ -122,6 +196,7 @@ class DualScreen {
     _open = false;
     _shownKey = null;
     _request++;
+    epoch++;
     try {
       await _channel.invokeMethod('close');
     } catch (e) {
@@ -145,10 +220,11 @@ class DualScreen {
   }) async {
     if (!_open || _shownKey == key) return;
     _shownKey = key;
+    epoch++;
     final request = ++_request;
     unawaited(_send({'loading': true, 'background': background}));
     try {
-      final (pixels, width, height) = await _decode(provider);
+      final (pixels, width, height) = await decodeImage(provider);
       if (request != _request) return;
       final spanRect = span?.call(
         Size(width.toDouble(), height.toDouble()),
@@ -176,7 +252,11 @@ class DualScreen {
     }
   }
 
-  static Future<(Uint8List, int, int)> _decode(ImageProvider provider) async {
+  /// 用主程式的圖片載入（含快取、重試、備用格式）解碼，回傳 RGBA 像素和寬高。
+  static Future<(Uint8List, int, int)> decodeImage(
+    ImageProvider provider, {
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
     final completer = Completer<ui.Image>();
     final stream = provider.resolve(ImageConfiguration.empty);
     late final ImageStreamListener listener;
@@ -192,7 +272,7 @@ class DualScreen {
     stream.addListener(listener);
     ui.Image image;
     try {
-      image = await completer.future.timeout(const Duration(seconds: 60));
+      image = await completer.future.timeout(timeout);
     } finally {
       stream.removeListener(listener);
     }
@@ -227,6 +307,7 @@ class DualScreen {
     if (_shownKey == key) return;
     _shownKey = key;
     _request++;
+    epoch++;
     await _send({'message': message, 'background': background});
   }
 
@@ -353,6 +434,218 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
   /// 跨屏模式：圖片在這個螢幕上的位置（實際像素）。null 是一般的置中顯示。
   Rect? _span;
 
+  /// 書架模式（不在閱讀頁時）；null 是閱讀模式。
+  List<_ShelfTab>? _shelf;
+  int _shelfTab = 0;
+
+  /// 書架長按拖曳：一開始拿起的位置、現在所在的位置。
+  int? _dragFrom;
+  int? _dragIndex;
+
+  /// 長按後手指有沒有移動（沒移動就是叫出選單，有移動就是拖曳）。
+  bool _dragMoved = false;
+
+  /// 最近閱讀長按選單開著的那一本。
+  int? _menuIndex;
+
+  /// 最近閱讀分頁標籤的連點次數（連點 8 下顯示隱藏的漫畫）。
+  int _tabTaps = 0;
+  DateTime _lastTabTap = DateTime(0);
+  final _shelfScroll = ScrollController();
+  final _shelfGridKey = GlobalKey();
+
+  /// 連續捲動模式：已經收到的圖，和目前每張圖的位置；null 是不在連續捲動模式。
+  final _scrollImages = <String, ui.Image>{};
+  List<(String, Rect)>? _scrollItems;
+
+  /// 這個螢幕的實際像素 ÷ 主畫面邏輯像素（換算拖曳距離用）。
+  double _scrollScale = 1;
+
+  /// 雙指縮放時上一次的倍率（只送兩次之間的變化）。
+  double _lastPinch = 1.0;
+
+  void _disposeScroll() {
+    _scrollItems = null;
+    final old = [..._scrollImages.values];
+    _scrollImages.clear();
+    if (old.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final image in old) {
+        image.dispose();
+      }
+    });
+  }
+
+  Future<void> _handleScroll(Map<String, Object?> args) async {
+    final img = args['scrollImage'];
+    if (img is Map) {
+      final key = img['key'].toString();
+      final image = await _fromPixels(
+        img['pixels'] as Uint8List,
+        img['width'] as int,
+        img['height'] as int,
+      );
+      if (!mounted) {
+        image.dispose();
+        return;
+      }
+      setState(() {
+        final old = _scrollImages[key];
+        _scrollImages[key] = image;
+        if (old != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+        }
+      });
+      return;
+    }
+    final layout = args['scroll'];
+    if (layout is! Map) return;
+    final items = <(String, Rect)>[
+      for (final it in (layout['items'] as List? ?? const []).whereType<List>())
+        if (it.length == 5)
+          (
+            it[0].toString(),
+            Rect.fromLTWH(
+              (it[1] as num).toDouble(),
+              (it[2] as num).toDouble(),
+              (it[3] as num).toDouble(),
+              (it[4] as num).toDouble(),
+            ),
+          ),
+    ];
+    final keep = {
+      for (final k in (layout['keep'] as List? ?? const [])) k.toString(),
+    };
+    _version++; // 還在解碼的單張圖作廢
+    setState(() {
+      if (_shelf != null) _disposeShelf();
+      _scrollItems = items;
+      _scrollScale = (layout['scale'] as num?)?.toDouble() ?? 1;
+      _loading = false;
+      _span = null;
+      _message = null;
+      final drop = _scrollImages.keys.where((k) => !keep.contains(k)).toList();
+      for (final k in drop) {
+        final old = _scrollImages.remove(k)!;
+        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      }
+    });
+    if (_image != null) _setImage(null, null);
+  }
+
+  Widget _buildScroll(BuildContext context) {
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ??
+        View.of(context).devicePixelRatio;
+    // 主畫面邏輯像素 = 這裡的邏輯像素 × dpr ÷ _scrollScale
+    double toMain(double v) => v * dpr / _scrollScale;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // 單指：捲動（放大時也能左右移動）；雙指：縮放，主畫面跟著一起
+      onScaleStart: (_) => _lastPinch = 1.0,
+      onScaleUpdate: (d) {
+        if (d.pointerCount >= 2) {
+          final ratio = d.scale / _lastPinch;
+          _lastPinch = d.scale;
+          if ((ratio - 1).abs() > 0.001) _sendGesture('zoom', ratio, 0);
+          return;
+        }
+        final delta = d.focalPointDelta;
+        _sendGesture('scrollBy', -toMain(delta.dx), -toMain(delta.dy));
+      },
+      onScaleEnd: (d) {
+        if (d.pointerCount > 0) return; // 還有手指在螢幕上
+        final v = d.velocity.pixelsPerSecond;
+        if (v.dy.abs() > 300) _sendGesture('fling', 0, -toMain(v.dy));
+      },
+      child: ClipRect(
+        child: Stack(
+          children: [
+            for (final (key, r) in _scrollItems!)
+              Positioned(
+                left: r.left / dpr,
+                top: r.top / dpr,
+                width: r.width / dpr,
+                height: r.height / dpr,
+                child: RawImage(
+                  image: _scrollImages[key],
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _disposeShelf() {
+    final old = _shelf;
+    _shelf = null;
+    if (old == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final tab in old) {
+        for (final item in tab.items) {
+          item.cover?.dispose();
+        }
+      }
+    });
+  }
+
+  Future<void> _handleShelf(Map<String, Object?> args) async {
+    final tabs = args['shelf'];
+    if (tabs is List) {
+      final next = <_ShelfTab>[
+        for (final t in tabs.whereType<Map>())
+          _ShelfTab(
+            t['title']?.toString() ?? '',
+            [
+              for (final it in (t['items'] as List? ?? const []).whereType<Map>())
+                _ShelfItem(
+                  it['title']?.toString() ?? '',
+                  it['subtitle']?.toString() ?? '',
+                  hidden: it['hidden'] == true,
+                ),
+            ],
+            folders: t['folders'] is List
+                ? [for (final f in t['folders'] as List) f.toString()]
+                : null,
+            folder: t['folder']?.toString(),
+          ),
+      ];
+      _version++; // 還在解碼的閱讀頁圖片作廢
+      setState(() {
+        _disposeShelf();
+        _shelf = next;
+        _dragFrom = _dragIndex = null;
+        _menuIndex = null;
+        if (_shelfTab >= next.length) _shelfTab = 0;
+        _loading = false;
+        _span = null;
+      });
+      _setImage(null, null);
+      return;
+    }
+    final cover = args['shelfCover'];
+    if (cover is Map && _shelf != null) {
+      final shelf = _shelf!;
+      final image = await _fromPixels(
+        cover['pixels'] as Uint8List,
+        cover['width'] as int,
+        cover['height'] as int,
+      );
+      final tab = cover['tab'] as int, index = cover['index'] as int;
+      if (!mounted || !identical(shelf, _shelf) ||
+          tab >= shelf.length || index >= shelf[tab].items.length) {
+        image.dispose();
+        return;
+      }
+      setState(() {
+        shelf[tab].items[index].cover?.dispose();
+        shelf[tab].items[index].cover = image;
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -380,6 +673,24 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
       }
       if (call.method != 'show') return;
       final args = (call.arguments as Map).cast<String, Object?>();
+      if (args.containsKey('scroll') || args.containsKey('scrollImage')) {
+        final bg = args['background'];
+        if (bg is int) _background = Color(bg);
+        await _handleScroll(args);
+        return;
+      }
+      // 不是連續捲動的訊息：連續捲動留著的圖都用不到了
+      if (_scrollItems != null || _scrollImages.isNotEmpty) {
+        setState(_disposeScroll);
+      }
+      if (args.containsKey('shelf') || args.containsKey('shelfCover')) {
+        final bg = args['background'];
+        if (bg is int) _background = Color(bg);
+        await _handleShelf(args);
+        return;
+      }
+      // 其他訊息都是閱讀頁送的：離開書架模式
+      if (_shelf != null) setState(_disposeShelf);
       final version = ++_version;
       final bg = args['background'];
       if (bg is int) _background = Color(bg);
@@ -417,8 +728,18 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
     _channel.invokeMethod('ready');
   }
 
-  void _sendGesture(String kind, double dx, double dy) {
-    _channel.invokeMethod('gesture', {'kind': kind, 'dx': dx, 'dy': dy});
+  void _sendGesture(
+    String kind,
+    double dx,
+    double dy, [
+    Map<String, Object?> extra = const {},
+  ]) {
+    _channel.invokeMethod('gesture', {
+      'kind': kind,
+      'dx': dx,
+      'dy': dy,
+      ...extra,
+    });
   }
 
   Future<ui.Image> _fromPixels(Uint8List pixels, int width, int height) {
@@ -496,6 +817,34 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
     } else {
       child = const SizedBox.expand();
     }
+    if (_scrollItems != null) {
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: ColoredBox(
+          color: _background,
+          child: SizedBox.expand(
+            child: RotatedBox(
+              quarterTurns: _quarterTurns,
+              child: Builder(builder: _buildScroll),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_shelf != null) {
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: ColoredBox(
+          color: _background,
+          child: SizedBox.expand(
+            child: RotatedBox(
+              quarterTurns: _quarterTurns,
+              child: _buildShelf(_shelf!),
+            ),
+          ),
+        ),
+      );
+    }
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ColoredBox(
@@ -530,6 +879,383 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ShelfTab {
+  _ShelfTab(this.title, this.items, {this.folders, this.folder});
+
+  final String title;
+  final List<_ShelfItem> items;
+
+  /// 收藏分頁才有：所有收藏資料夾，和目前選的那個（null 是全部）。
+  final List<String>? folders;
+  final String? folder;
+}
+
+class _ShelfItem {
+  _ShelfItem(this.title, this.subtitle, {this.hidden = false});
+
+  final String title;
+  final String subtitle;
+
+  /// 最近閱讀裡被隱藏的（連點 8 下才會顯示出來）。
+  final bool hidden;
+  ui.Image? cover;
+}
+
+extension on _DualScreenSecondaryAppState {
+  static const _pad = EdgeInsets.fromLTRB(12, 4, 12, 12);
+  static const _maxExtent = 112.0;
+  static const _spacing = 10.0;
+  static const _aspect = 0.56;
+
+  /// 格子的欄數和每格大小（和 GridView 的 MaxCrossAxisExtent 算法一樣）。
+  (int, double, double) _gridMetrics(double width) {
+    final cross = (width - _pad.horizontal).clamp(1.0, double.infinity);
+    final count = (cross / (_maxExtent + _spacing)).ceil().clamp(1, 1000);
+    final childW = (cross - _spacing * (count - 1)) / count;
+    return (count, childW, childW / _aspect);
+  }
+
+  /// 手指在格子區的哪一格（拖曳時用）。
+  int? _gridIndexAt(Offset global, int length) {
+    final box = _shelfGridKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || length == 0) return null;
+    final p = box.globalToLocal(global);
+    final (count, w, h) = _gridMetrics(box.size.width);
+    // 太靠近上下邊緣就順便捲動
+    if (_shelfScroll.hasClients) {
+      final pos = _shelfScroll.position;
+      double? jump;
+      if (p.dy < 36) jump = pos.pixels - 12;
+      if (p.dy > box.size.height - 36) jump = pos.pixels + 12;
+      if (jump != null) {
+        _shelfScroll.jumpTo(jump.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+      }
+    }
+    final offset = _shelfScroll.hasClients ? _shelfScroll.offset : 0.0;
+    final col = ((p.dx - _pad.left) / (w + _spacing)).floor().clamp(0, count - 1);
+    final row = ((p.dy - _pad.top + offset) / (h + _spacing)).floor();
+    if (row < 0) return 0;
+    return (row * count + col).clamp(0, length - 1);
+  }
+
+  void _dragTo(List<_ShelfItem> items, int target) {
+    final current = _dragIndex;
+    if (current == null || target == current) return;
+    setState(() {
+      final item = items.removeAt(current);
+      items.insert(target, item);
+      _dragIndex = target;
+    });
+  }
+
+  void _onTabTap(int t) {
+    final now = DateTime.now();
+    if (t == 0) {
+      // 最近閱讀連點 8 下：顯示隱藏的漫畫
+      _tabTaps = now.difference(_lastTabTap) < const Duration(milliseconds: 700)
+          ? _tabTaps + 1
+          : 1;
+      _lastTabTap = now;
+      if (_tabTaps >= 8) {
+        _tabTaps = 0;
+        _sendGesture('shelfReveal', 0, 0);
+      }
+    } else {
+      _tabTaps = 0;
+      // 切到別的分頁：隱藏的漫畫又藏起來
+      if (_shelfTab == 0) _sendGesture('shelfConceal', 0, 0);
+    }
+    setState(() {
+      _shelfTab = t;
+      _dragFrom = _dragIndex = null;
+      _menuIndex = null;
+    });
+  }
+
+  /// 最近閱讀長按（沒拖曳）跳出的選單：隱藏／取消隱藏。
+  Widget _buildShelfMenu(_ShelfItem item, int index) {
+    const textColor = Color(0xFFEDE7F6);
+    Widget button(String text, Color color, VoidCallback onTap) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: textColor,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _menuIndex = null),
+      child: ColoredBox(
+        color: const Color(0x99000000),
+        child: Center(
+          child: GestureDetector(
+            onTap: () {}, // 點選單本身不關閉
+            child: Container(
+              width: 260,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF241F2B),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: textColor, fontSize: 15),
+                  ),
+                  const SizedBox(height: 14),
+                  button(
+                    item.hidden ? '取消隱藏' : '隱藏',
+                    const Color(0xFFFF7A59),
+                    () {
+                      setState(() => _menuIndex = null);
+                      _sendGesture('shelfHide', _shelfTab.toDouble(),
+                          index.toDouble(), {'hide': !item.hidden});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  button('取消', const Color(0x22FFFFFF),
+                      () => setState(() => _menuIndex = null)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _endDrag() {
+    final from = _dragFrom, to = _dragIndex;
+    setState(() => _dragFrom = _dragIndex = null);
+    if (from != null && to != null && from != to) {
+      _sendGesture('shelfMove', _shelfTab.toDouble(), from.toDouble(), {'to': to});
+    }
+  }
+
+  Widget _pill(String text, bool selected, VoidCallback onTap, {double size = 14}) {
+    const accent = Color(0xFFFF7A59);
+    const textColor = Color(0xFFEDE7F6);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(right: 8),
+        padding: EdgeInsets.symmetric(horizontal: size, vertical: size / 2),
+        decoration: BoxDecoration(
+          color: selected ? accent : const Color(0x22FFFFFF),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(
+            color: selected ? const Color(0xFF1B1420) : textColor,
+            fontSize: size,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 書架：上方是分頁（最近閱讀／收藏），收藏分頁多一排資料夾；
+  /// 下方是封面格子，可以捲動。點一下在主畫面打開，長按拖曳調整位置。
+  Widget _buildShelf(List<_ShelfTab> shelf) {
+    final items = shelf.isEmpty ? const <_ShelfItem>[] : shelf[_shelfTab].items;
+    final menu = _menuIndex;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildShelfBody(shelf),
+        if (menu != null && menu < items.length)
+          _buildShelfMenu(items[menu], menu),
+      ],
+    );
+  }
+
+  Widget _buildShelfBody(List<_ShelfTab> shelf) {
+    const accent = Color(0xFFFF7A59);
+    const textColor = Color(0xFFEDE7F6);
+    const subColor = Color(0xFF9E97AD);
+    final tab = shelf.isEmpty ? null : shelf[_shelfTab];
+    final items = tab?.items ?? <_ShelfItem>[];
+    final folders = tab?.folders;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Row(
+            children: [
+              for (var t = 0; t < shelf.length; t++)
+                _pill(
+                  '${shelf[t].title}  ${shelf[t].items.length}',
+                  t == _shelfTab,
+                  () => _onTabTap(t),
+                ),
+            ],
+          ),
+        ),
+        if (folders != null && folders.isNotEmpty)
+          SizedBox(
+            height: 34,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                _pill('全部', tab!.folder == null,
+                    () => _sendGesture('shelfFolder', -1, 0), size: 12),
+                for (var i = 0; i < folders.length; i++)
+                  _pill(folders[i], tab.folder == folders[i],
+                      () => _sendGesture('shelfFolder', i.toDouble(), 0), size: 12),
+              ],
+            ),
+          ),
+        Expanded(
+          child: items.isEmpty
+              ? Center(
+                  child: Text(
+                    _shelfTab == 0 ? '還沒有閱讀紀錄' : '還沒有收藏',
+                    style: const TextStyle(color: subColor, fontSize: 15),
+                  ),
+                )
+              : GridView.builder(
+                  key: _shelfGridKey,
+                  controller: _shelfScroll,
+                  padding: _pad,
+                  // 拖曳中不要讓格子跟著捲
+                  physics: _dragIndex != null
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: _maxExtent,
+                    mainAxisSpacing: _spacing,
+                    crossAxisSpacing: _spacing,
+                    childAspectRatio: _aspect,
+                  ),
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    final item = items[i];
+                    final dragging = _dragIndex == i;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _sendGesture(
+                          'shelfOpen', _shelfTab.toDouble(), i.toDouble()),
+                      onLongPressStart: (_) => setState(() {
+                        _dragFrom = i;
+                        _dragIndex = i;
+                        _dragMoved = false;
+                      }),
+                      onLongPressMoveUpdate: (d) {
+                        if (d.offsetFromOrigin.distance > 12) _dragMoved = true;
+                        if (!_dragMoved) return;
+                        final target = _gridIndexAt(d.globalPosition, items.length);
+                        if (target != null) _dragTo(items, target);
+                      },
+                      onLongPressEnd: (_) {
+                        // 最近閱讀長按不動：跳出隱藏選單
+                        if (!_dragMoved && _shelfTab == 0) {
+                          setState(() {
+                            _menuIndex = _dragIndex;
+                            _dragFrom = _dragIndex = null;
+                          });
+                          return;
+                        }
+                        _endDrag();
+                      },
+                      onLongPressCancel: () {
+                        if (_dragIndex != null) _endDrag();
+                      },
+                      child: AnimatedScale(
+                        scale: dragging ? 1.08 : 1.0,
+                        duration: const Duration(milliseconds: 120),
+                        child: Opacity(
+                          opacity: item.hidden
+                              ? 0.45
+                              : _dragIndex != null && !dragging
+                                  ? 0.75
+                                  : 1.0,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: dragging ? accent : const Color(0x00000000),
+                                      width: 2,
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: ColoredBox(
+                                      color: const Color(0xFF2A2433),
+                                      child: item.cover == null
+                                          ? Center(
+                                              child: Padding(
+                                                padding: const EdgeInsets.all(6),
+                                                child: Text(
+                                                  item.title,
+                                                  maxLines: 4,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.center,
+                                                  style: const TextStyle(
+                                                      color: subColor, fontSize: 11),
+                                                ),
+                                              ),
+                                            )
+                                          : RawImage(
+                                              image: item.cover,
+                                              fit: BoxFit.cover,
+                                              filterQuality: FilterQuality.medium,
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                item.hidden ? '（已隱藏）${item.title}' : item.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: textColor, fontSize: 12, height: 1.2),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

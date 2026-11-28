@@ -93,8 +93,9 @@ class _MainPageState extends State<MainPage> {
         });
       },
       paneActions: [
-        if (index != 0)
-          PaneActionEntry(
+        // 原本首頁不顯示（首頁上方已經有搜尋列）；雙屏漫畫改成每一頁都顯示，
+        // 側邊欄的按鈕位置才不會跟著頁面跳動
+        PaneActionEntry(
             icon: Icons.search,
             label: "Search".tl,
             onTap: () {

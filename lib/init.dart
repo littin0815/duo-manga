@@ -9,6 +9,7 @@ import 'package:venera/foundation/app_shortcuts.dart';
 import 'package:venera/foundation/cache_manager.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/dual_screen.dart';
+import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/eink_screen.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/image_enhance_shader.dart';
@@ -211,7 +212,11 @@ void startInteractiveServices() {
     _autoCleanHistory();
     ReadingWidgetService.instance.start();
   }
-  if (App.isAndroid) initAndroidExtras();
+  if (App.isAndroid) {
+    initAndroidExtras();
+    // 雙屏掌機：另一個螢幕顯示書架
+    unawaited(DualScreenShelf.show());
+  }
   if (App.isOhos) {
     handleLinks();
     handleTextShare();

@@ -23,7 +23,6 @@ class HomeSectionMeta {
 /// required for migration: [normalizeHomeLayout] appends any known section
 /// missing from a stored/synced config to the end, visible by default.
 const List<HomeSectionMeta> kHomeSections = [
-  HomeSectionMeta('history', 'History', Icons.history),
   HomeSectionMeta('readLater', 'Read Later', Icons.watch_later_outlined),
   HomeSectionMeta('translatedComics', 'Translation Library', Icons.translate),
   HomeSectionMeta('local', 'Local', Icons.local_library_outlined),
@@ -32,6 +31,8 @@ const List<HomeSectionMeta> kHomeSections = [
   HomeSectionMeta('imageFavorites', 'Image Favorites', Icons.image_outlined),
   HomeSectionMeta('webdavLibrary', 'WebDAV Library', Icons.cloud_outlined),
   HomeSectionMeta('collections', 'Collections', Icons.library_books_outlined),
+  // 雙屏漫畫：最近閱讀已經在另一個螢幕的書架上，首頁的歷史預設放最下面
+  HomeSectionMeta('history', 'History', Icons.history),
 ];
 
 HomeSectionMeta? homeSectionMetaById(String id) {
@@ -69,6 +70,7 @@ List<HomeSectionConfig> defaultHomeLayout() =>
 ///
 /// The result always contains exactly the ids in [kHomeSections], each once.
 List<HomeSectionConfig> normalizeHomeLayout() {
+  _moveHistoryLastOnce();
   var raw = appdata.settings['homeSections'];
   var result = <HomeSectionConfig>[];
   var seen = <String>{};
@@ -88,6 +90,23 @@ List<HomeSectionConfig> normalizeHomeLayout() {
     }
   }
   return result;
+}
+
+/// 雙屏漫畫：已經存過首頁排列的使用者，把「歷史」移到最下面一次；
+/// 之後使用者自己再怎麼排都照他的。
+void _moveHistoryLastOnce() {
+  const flag = 'duoHomeHistoryLast';
+  if (appdata.implicitData[flag] == true) return;
+  appdata.implicitData[flag] = true;
+  appdata.writeImplicitData();
+  var raw = appdata.settings['homeSections'];
+  if (raw is! List) return;
+  var list = [...raw];
+  var index = list.indexWhere((e) => e is Map && e['id'] == 'history');
+  if (index < 0) return;
+  list.add(list.removeAt(index));
+  appdata.settings['homeSections'] = list;
+  appdata.saveData();
 }
 
 /// Persists [layout] back to settings, preserving any unknown ids from the

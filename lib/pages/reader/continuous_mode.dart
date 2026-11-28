@@ -64,6 +64,9 @@ class _ContinuousModeState extends State<_ContinuousMode>
 
   ScrollController get scrollController => _scrollController;
 
+  /// 雙屏：另一個螢幕接著顯示下面的內容。
+  late final _dual = _ContinuousDual(this);
+
   var photoViewController = PhotoViewController();
 
   var isCTRLPressed = false;
@@ -233,6 +236,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
         // Best-effort warm-up; never let it break reader startup.
       }
       _onScrollPositionSettled();
+      _dual.start();
       // A chapter switched to while auto scrolling carries on, after a beat
       // to take in the new chapter's top.
       if (reader.autoScrollRunning) _scheduleAutoScrollResume();
@@ -242,6 +246,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
 
   @override
   void dispose() {
+    _dual.dispose();
     _autoScrollResumeTimer?.cancel();
     _autoScrollEndTimer?.cancel();
     _pageTurnCoordinator.cancel();
@@ -481,6 +486,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   bool _readingComments = false;
 
   void onScroll() {
+    _dual.schedule();
     // Swipe-past-edge to change chapter only applies in non-seamless mode.
     if (!seamlessChapterReading) {
       _updateSwipeChangeChapter();
@@ -2271,5 +2277,234 @@ class _ProgressPainter extends CustomPainter {
         oldDelegate.value != value ||
         oldDelegate.backgroundColor != backgroundColor ||
         oldDelegate.color != color;
+  }
+}
+
+/// 雙屏：連續捲動（由上往下）時，另一個螢幕接著顯示主畫面下面的內容。
+///
+/// 上下疊著拿（沒有轉向）時，用兩塊面板的實際像素密度和轉軸距離排版，
+/// 圖片跨過轉軸時大小、位置都是連續的；轉成左右並排時，另一個螢幕就照自己的
+/// 寬度接著顯示下一段，像報紙的第二欄。
+///
+/// 每張圖只送一次（另一個螢幕會留著），捲動時只送位置。
+class _ContinuousDual {
+  _ContinuousDual(this.state);
+
+  final _ContinuousModeState state;
+
+  static const _maxSent = 10;
+
+  bool _scheduled = false;
+  bool _disposed = false;
+  Timer? _timer;
+  StreamSubscription<Object?>? _zoomSub;
+
+  /// 已經送到另一個螢幕的圖（最舊的在前）。
+  final _sent = <String>[];
+  final _loading = <String>{};
+  int _epoch = -1;
+  String? _lastLayout;
+
+  /// 另一個螢幕的實際像素 = 主畫面邏輯座標 × [_f] + ([_bx], [_by])。
+  double _f = 1;
+
+  bool get enabled =>
+      DualScreen.available &&
+      state.reader.mode == ReaderMode.continuousTopToBottom;
+
+  void start() {
+    if (!DualScreen.available) return;
+    DualScreen.onGesture = _onGesture;
+    // 雙指放大、放大後左右移動都不會觸發捲動事件，要另外聽
+    _zoomSub = state.photoViewController.outputStateStream.listen(
+      (_) => schedule(),
+    );
+    // 圖片載入完成會改變版面，但不會觸發捲動事件，所以定時檢查一下
+    _timer = Timer.periodic(
+      const Duration(milliseconds: 400),
+      (_) => schedule(),
+    );
+    schedule();
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _zoomSub?.cancel();
+    if (DualScreen.onGesture == _onGesture) DualScreen.onGesture = null;
+  }
+
+  void schedule() {
+    if (_disposed || !enabled || _scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      _sync();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  void _onGesture(String kind, double dx, double dy) {
+    if (!state.mounted || !state._scrollController.hasClients) return;
+    final pos = state._scrollController.position;
+    final zoom = state.photoViewController;
+    final scale = zoom.scale ?? 1.0;
+    switch (kind) {
+      case 'scrollBy':
+        // 放大時，上下捲動的距離要換回沒放大的單位；左右是移動放大後的畫面
+        pos.jumpTo(
+          (pos.pixels + dy / scale)
+              .clamp(pos.minScrollExtent, pos.maxScrollExtent),
+        );
+        if (dx != 0 && scale > 1.001) {
+          zoom.position = zoom.position + Offset(-dx, 0);
+        }
+      case 'fling':
+        if (pos is ScrollPositionWithSingleContext) pos.goBallistic(dy / scale);
+      case 'zoom':
+        // 另一個螢幕雙指縮放：dx 是這次和上次的倍率比
+        final next = (scale * dx).clamp(1.0, 2.5);
+        if (next == scale) return;
+        zoom.updateMultiple(
+          scale: next,
+          position: next <= 1.0 ? Offset.zero : zoom.position * (next / scale),
+        );
+        state.onScaleUpdate(next);
+    }
+  }
+
+  void _sync() {
+    if (_disposed || !state.mounted || !enabled) return;
+    if (!state._scrollController.hasClients) return;
+    if (_epoch != DualScreen.epoch) {
+      // 另一個螢幕顯示過別的東西（書架、翻頁模式），之前送的圖已經不在了
+      _epoch = DualScreen.epoch;
+      _sent.clear();
+      _lastLayout = null;
+    }
+    final box = state.context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final view = box.size;
+    final otherW = DualScreen.otherWidth.toDouble();
+    final otherH = DualScreen.otherHeight.toDouble();
+    if (otherW <= 0 || otherH <= 0 || view.isEmpty) return;
+
+    // 另一個螢幕在使用者眼中的寬高：兩塊都是橫向面板，所以主畫面看起來是直的，
+    // 另一個螢幕看起來也是直的
+    final portrait = view.height > view.width;
+    final ow = portrait ? math.min(otherW, otherH) : math.max(otherW, otherH);
+    final oh = portrait ? math.max(otherW, otherH) : math.min(otherW, otherH);
+
+    final dpr = MediaQuery.of(state.context).devicePixelRatio;
+    final stacked = DualScreen.mainIsTop &&
+        (DualScreen.displayTurns + state.reader.dualTurns) % 4 == 0;
+    double f, bx, by;
+    if (stacked) {
+      final topW = view.width * dpr, topH = view.height * dpr;
+      // 和翻頁模式的跨屏一樣：RP Duo 上屏 401 PPI、下屏 356 PPI
+      final isRpDuo = (math.max(topW, topH) - 1920).abs() < 2 &&
+          (math.min(topW, topH) - 1080).abs() < 2 &&
+          math.max(ow, oh) == 1280 &&
+          math.min(ow, oh) == 960;
+      final k = isRpDuo ? 401 / 356 : 1.0;
+      final topPpi = k != 1.0 ? 401.0 : dpr * 160;
+      final gapMm =
+          (appdata.settings['dualScreenHingeGapMm'] as num?)?.toDouble() ?? 0;
+      final gap = gapMm / 25.4 * topPpi;
+      f = dpr / k;
+      bx = -(topW - ow * k) / 2 / k;
+      by = -(topH + gap) / k;
+    } else {
+      f = ow / view.width;
+      bx = 0;
+      by = -view.height * f;
+    }
+    _f = f;
+    // 另一個螢幕看得到的範圍（主畫面座標）
+    final visTop = -by / f, visBottom = (oh - by) / f;
+
+    final items = <List<Object>>[];
+    final visible = <String>{};
+    for (final entry in state._entries) {
+      if (!entry.isImage) continue;
+      final key = '${entry.chapter}:${entry.page}';
+      final ctx = state._itemKeys[key]?.currentContext;
+      if (ctx == null) continue;
+      final itemBox = ctx.findRenderObject();
+      if (itemBox is! RenderBox || !itemBox.attached || !itemBox.hasSize) {
+        continue;
+      }
+      // 含雙指放大的縮放：用完整的轉換算出圖在畫面上的實際範圍
+      final r = MatrixUtils.transformRect(
+        itemBox.getTransformTo(box),
+        Offset.zero & itemBox.size,
+      );
+      if (r.bottom <= visTop || r.top >= visBottom) continue;
+      visible.add(key);
+      items.add([
+        key,
+        r.left * f + bx,
+        r.top * f + by,
+        r.width * f,
+        r.height * f,
+      ]);
+      if (!_sent.contains(key) && !_loading.contains(key)) {
+        _load(entry, key, ow.round());
+      } else if (_sent.remove(key)) {
+        _sent.add(key); // 最近用過的移到最後
+      }
+    }
+    // 太多就丟掉最久沒用、現在也看不到的
+    while (_sent.length > _maxSent) {
+      final old = _sent.firstWhere(
+        (k) => !visible.contains(k),
+        orElse: () => '',
+      );
+      if (old.isEmpty) break;
+      _sent.remove(old);
+    }
+
+    final background = state.reader.readerBackgroundColor.toARGB32();
+    final layout = {
+      'items': items,
+      'keep': [..._sent],
+      'scale': f,
+    };
+    final signature = [
+      for (final it in items)
+        '${it[0]}:${(it[1] as double).round()}:${(it[2] as double).round()}:'
+            '${(it[3] as double).round()}:${(it[4] as double).round()}',
+      ..._sent,
+      '$background',
+    ].join(',');
+    if (signature == _lastLayout) return;
+    _lastLayout = signature;
+    unawaited(DualScreen.showScroll(layout, background: background));
+  }
+
+  Future<void> _load(_ContinuousReaderEntry entry, String key, int width) async {
+    _loading.add(key);
+    final epoch = DualScreen.epoch;
+    try {
+      final provider = _createImageProviderFromKey(
+        entry.imageKey!,
+        state.context,
+        entry.page,
+        chapter: entry.chapter,
+      );
+      final (pixels, w, h) = await DualScreen.decodeImage(
+        ResizeImage(provider, width: width, allowUpscaling: false),
+      );
+      if (_disposed || epoch != DualScreen.epoch) return;
+      await DualScreen.showScrollImage(key, pixels, w, h);
+      if (_disposed || epoch != DualScreen.epoch) return;
+      _sent.add(key);
+      _lastLayout = null;
+      schedule();
+    } catch (e) {
+      Log.error('DualScreen', 'Failed to load continuous image: $e');
+    } finally {
+      _loading.remove(key);
+    }
   }
 }
