@@ -94,7 +94,7 @@ class _GalleryModeState extends State<_GalleryMode>
         pan = Offset.zero;
       } else {
         final big = math.max(x.abs(), y.abs());
-        zoom = 1.5;
+        zoom = DualScreenKeys.stickZoom;
         pan = Offset(x / big, y / big);
       }
       if (zoom == _spanZoom && pan == _spanPan) return;
@@ -113,8 +113,8 @@ class _GalleryModeState extends State<_GalleryMode>
     final initial = controller?.getInitialScale?.call();
     final size = context.size;
     if (controller == null || initial == null || size == null) return;
-    // 固定放大 1.5 倍，只看推的方向：把圓形的方向換成方形，斜推時能到角落
-    const zoom = 1.5;
+    // 放大固定倍率（按鍵設定裡選），只看推的方向：把圓形的方向換成方形，斜推時能到角落
+    final zoom = DualScreenKeys.stickZoom;
     final big = math.max(x.abs(), y.abs());
     final ux = x / big;
     final uy = y / big;

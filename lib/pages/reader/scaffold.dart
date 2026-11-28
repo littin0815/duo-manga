@@ -2188,6 +2188,7 @@ class _DualKeysDialogState extends State<_DualKeysDialog> {
       onKeyEvent: _onKey,
       child: AlertDialog(
         title: const Text('按鍵設定'),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -2221,6 +2222,30 @@ class _DualKeysDialogState extends State<_DualKeysDialog> {
                   ],
                 ),
               ),
+            const Divider(),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  '搖桿放大倍率',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final zoom in DualScreenKeys.stickZoomChoices)
+                  ChoiceChip(
+                    label: Text('${zoom.toString().replaceAll(RegExp(r'\.?0+$'), '')} 倍'),
+                    selected: DualScreenKeys.stickZoom == zoom,
+                    onSelected: (_) =>
+                        setState(() => DualScreenKeys.stickZoom = zoom),
+                  ),
+              ],
+            ),
           ],
         ),
         actions: [

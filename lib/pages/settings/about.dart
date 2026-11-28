@@ -182,11 +182,15 @@ class _GitHubRelease {
   final String tag;
   final String htmlUrl;
   final List<_GitHubAsset> assets;
+
+  /// GitHub Release 頁面上寫的說明（Markdown）。
+  final String body;
   const _GitHubRelease({
     required this.version,
     required this.tag,
     required this.htmlUrl,
     required this.assets,
+    this.body = '',
   });
 }
 
@@ -265,6 +269,7 @@ Future<_GitHubRelease> _fetchLatestRelease(_GithubUpdateConfig config) async {
     tag: tag,
     htmlUrl: htmlUrl,
     assets: assets,
+    body: map['body']?.toString() ?? '',
   );
 }
 
@@ -292,6 +297,14 @@ Future<List<GuideBlock>> _fetchChangelog(
   _GithubUpdateConfig config,
   _GitHubRelease release,
 ) async {
+  // 雙屏漫畫：更新內容寫在 GitHub Release 頁面上。倉庫裡的 release-notes/
+  // 是原版 VeneraX 的，同版號的檔案內容不是這個 App 的更新，所以優先用 Release 說明。
+  if (release.body.trim().isNotEmpty) {
+    final blocks = parseAppChangelog(release.body.replaceAll('\r\n', '\n'));
+    // 最後的安裝說明是給網頁看的，對話框裡不需要
+    blocks.removeWhere((b) => b.text.startsWith('安裝：'));
+    if (blocks.isNotEmpty) return blocks;
+  }
   String rawUrl(String lang) =>
       "https://raw.githubusercontent.com/${config.owner}/${config.repo}"
       "/${release.tag}/release-notes/${release.tag}.$lang.md";

@@ -397,6 +397,7 @@ class _ReaderState extends State<Reader>
     });
     ImageTranslationService.instance.addListener(_onPageTranslated);
     DualScreenShelf.enterReader();
+    HardwareKeyboard.instance.addHandler(_onDualKey);
     unawaited(DualScreen.open().then((_) => DualScreen.setUserTurns(dualTurns)));
     super.initState();
   }
@@ -497,6 +498,7 @@ class _ReaderState extends State<Reader>
   @override
   void dispose() {
     SessionGuard.end('reader');
+    HardwareKeyboard.instance.removeHandler(_onDualKey);
     _stopReadingTimer();
     _notifyReadingStatisticsChanged();
     App.rootRouteObserver.unsubscribe(this);
@@ -642,12 +644,7 @@ class _ReaderState extends State<Reader>
   @override
   Widget build(BuildContext context) {
     _checkImagesPerPageChange();
-    return Focus(
-      // 包在外層：裡面的 KeyboardListener 不處理的鍵會往上傳到這裡
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: _onDualKey,
-      child: KeyboardListener(
+    return KeyboardListener(
       focusNode: focusNode,
       autofocus: true,
       onKeyEvent: onKeyEvent,
@@ -671,16 +668,21 @@ class _ReaderState extends State<Reader>
         ],
         ),
       ),
-      ),
     );
   }
 
-  /// 雙屏掌機的手把按鍵設定（上一頁、下一頁、開關選單）。綁定的鍵一律回報
-  /// 「已處理」（連放開也是），否則系統會把沒處理的 B 鍵當成「返回」，退出閱讀頁。
-  KeyEventResult _onDualKey(FocusNode node, KeyEvent event) {
-    if (!DualScreen.available) return KeyEventResult.ignored;
+  /// 雙屏掌機的手把按鍵設定（上一頁、下一頁、開關選單）。
+  ///
+  /// 掛在 [HardwareKeyboard] 上，不靠焦點：點過畫面、開關過選單後焦點可能不在
+  /// 閱讀頁裡，這時鍵盤事件傳不到閱讀頁，沒處理的 B 鍵會被系統當成「返回」，
+  /// 一路退出閱讀頁甚至 App。綁定的鍵一律回報「已處理」（連放開也是）。
+  /// 閱讀頁上面蓋著對話框或別的頁面時不處理，讓 B 鍵照常關閉它們。
+  bool _onDualKey(KeyEvent event) {
+    if (!DualScreen.available || !mounted || !_readerRouteVisible) {
+      return false;
+    }
     final action = DualScreenKeys.match(event.logicalKey);
-    if (action == null) return KeyEventResult.ignored;
+    if (action == null) return false;
     if (event is! KeyUpEvent) {
       _runShortcut(switch (action) {
         DualScreenKeyAction.prevPage => ShortcutAction.prevPage,
@@ -688,7 +690,7 @@ class _ReaderState extends State<Reader>
         DualScreenKeyAction.menu => ShortcutAction.toggleReaderMenu,
       }, event is KeyRepeatEvent);
     }
-    return KeyEventResult.handled;
+    return true;
   }
 
   void onKeyEvent(KeyEvent event) {

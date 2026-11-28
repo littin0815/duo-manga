@@ -375,6 +375,22 @@ class DualScreenKeys {
     appdata.saveData();
   }
 
+  static const _stickZoomSetting = 'dualScreenStickZoom';
+
+  /// 推類比搖桿時的放大倍率可選的值。
+  static const stickZoomChoices = [1.25, 1.5, 2.0, 2.5, 3.0];
+
+  /// 推類比搖桿時的放大倍率（預設 1.5 倍）。
+  static double get stickZoom {
+    final v = appdata.settings[_stickZoomSetting];
+    return v is num && v >= 1.1 && v <= 4 ? v.toDouble() : 1.5;
+  }
+
+  static set stickZoom(double value) {
+    appdata.settings[_stickZoomSetting] = value;
+    appdata.saveData();
+  }
+
   static DualScreenKeyAction? match(LogicalKeyboardKey key) {
     for (final action in DualScreenKeyAction.values) {
       if (keyOf(action) == key) return action;
