@@ -118,6 +118,10 @@ class NaviPaneState extends State<NaviPane>
       } else if (_actionRouteOpened) {
         _actionIndex = null;
         _actionRouteOpened = false;
+        // 在 Navigator 通知裡面，等這一幀結束再重畫側邊欄
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
       }
     }
     onRebuild(context);
@@ -131,10 +135,20 @@ class NaviPaneState extends State<NaviPane>
   bool _actionRouteOpened = false;
 
   void _runAction(int index) {
-    _actionIndex = index;
-    _actionRouteOpened = false;
+    setState(() {
+      _actionIndex = index;
+      _actionRouteOpened = false;
+    });
     widget.paneActions[index].onTap();
   }
+
+  /// 目前停在一個只開對話框、沒開頁面的側邊欄按鈕（抽一本）上。
+  /// 這時根 Navigator 上開著的就是那個對話框，L/R 可以先關掉它再切換。
+  bool get onActionDialog =>
+      mounted &&
+      _actionIndex != null &&
+      !_actionRouteOpened &&
+      widget.observer.routes.length == 1;
 
   PaneActionEntry _trackedAction(int index) {
     final e = widget.paneActions[index];
@@ -175,8 +189,12 @@ class NaviPaneState extends State<NaviPane>
   }
 
   void updatePage(int index) {
-    _actionIndex = null;
-    _actionRouteOpened = false;
+    if (_actionIndex != null) {
+      setState(() {
+        _actionIndex = null;
+        _actionRouteOpened = false;
+      });
+    }
     for (var listener in _naviItemTapListeners) {
       listener(index);
     }
@@ -509,7 +527,7 @@ class NaviPaneState extends State<NaviPane>
                   ...List<Widget>.generate(
                     widget.paneItems.length,
                     (index) => _SideNaviWidget(
-                      enabled: currentPage == index,
+                      enabled: currentPage == index && _actionIndex == null,
                       entry: widget.paneItems[index],
                       showTitle: value == 3,
                       onTap: () {
@@ -523,6 +541,7 @@ class NaviPaneState extends State<NaviPane>
                     widget.paneActions.length,
                     (index) => _PaneActionWidget(
                       entry: _trackedAction(index),
+                      selected: _actionIndex == index,
                       showTitle: value == 3,
                       key: ValueKey(index + widget.paneItems.length),
                     ),
@@ -584,12 +603,16 @@ class _PaneActionWidget extends StatelessWidget {
   const _PaneActionWidget({
     required this.entry,
     required this.showTitle,
+    this.selected = false,
     super.key,
   });
 
   final PaneActionEntry entry;
 
   final bool showTitle;
+
+  /// 目前停在這個按鈕開的頁面（L/R 切到這裡時跟分頁一樣標出來）
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -601,6 +624,12 @@ class _PaneActionWidget extends StatelessWidget {
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         height: 38,
+        decoration: BoxDecoration(
+          color: selected
+              ? Theme.of(context).colorScheme.primaryContainer
+              : null,
+          borderRadius: BorderRadius.circular(12),
+        ),
         child: showTitle
             ? Row(
                 children: [icon, const SizedBox(width: 12), Text(entry.label)],

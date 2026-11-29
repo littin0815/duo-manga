@@ -467,6 +467,9 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
   /// 最近閱讀長按選單開著的那一本。
   int? _menuIndex;
 
+  /// 長按選單按了「刪除紀錄」，正在問要不要確定刪除。
+  bool _menuConfirmDelete = false;
+
   /// 最近閱讀分頁標籤的連點次數（連點 8 下顯示隱藏的漫畫）。
   int _tabTaps = 0;
   DateTime _lastTabTap = DateTime(0);
@@ -995,7 +998,7 @@ extension on _DualScreenSecondaryAppState {
     });
   }
 
-  /// 最近閱讀長按（沒拖曳）跳出的選單：隱藏／取消隱藏。
+  /// 最近閱讀長按（沒拖曳）跳出的選單：隱藏／取消隱藏、刪除紀錄（要再確認一次）。
   Widget _buildShelfMenu(_ShelfItem item, int index) {
     const textColor = Color(0xFFEDE7F6);
     Widget button(String text, Color color, VoidCallback onTap) {
@@ -1048,15 +1051,32 @@ extension on _DualScreenSecondaryAppState {
                     style: const TextStyle(color: textColor, fontSize: 15),
                   ),
                   const SizedBox(height: 14),
-                  button(
-                    item.hidden ? '取消隱藏' : '隱藏',
-                    const Color(0xFFFF7A59),
-                    () {
+                  if (_menuConfirmDelete) ...[
+                    const Text(
+                      '確定要刪除這本的閱讀紀錄嗎？',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: textColor, fontSize: 14),
+                    ),
+                    const SizedBox(height: 12),
+                    button('刪除', const Color(0xFFD9443A), () {
                       setState(() => _menuIndex = null);
-                      _sendGesture('shelfHide', _shelfTab.toDouble(),
-                          index.toDouble(), {'hide': !item.hidden});
-                    },
-                  ),
+                      _sendGesture('shelfDelete', _shelfTab.toDouble(),
+                          index.toDouble());
+                    }),
+                  ] else ...[
+                    button(
+                      item.hidden ? '取消隱藏' : '隱藏',
+                      const Color(0xFFFF7A59),
+                      () {
+                        setState(() => _menuIndex = null);
+                        _sendGesture('shelfHide', _shelfTab.toDouble(),
+                            index.toDouble(), {'hide': !item.hidden});
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    button('刪除紀錄', const Color(0x55D9443A),
+                        () => setState(() => _menuConfirmDelete = true)),
+                  ],
                   const SizedBox(height: 8),
                   button('取消', const Color(0x22FFFFFF),
                       () => setState(() => _menuIndex = null)),
@@ -1200,6 +1220,7 @@ extension on _DualScreenSecondaryAppState {
                         // 最近閱讀長按不動：跳出隱藏選單
                         if (!_dragMoved && _shelfTab == 0) {
                           setState(() {
+                            _menuConfirmDelete = false;
                             _menuIndex = _dragIndex;
                             _dragFrom = _dragIndex = null;
                           });

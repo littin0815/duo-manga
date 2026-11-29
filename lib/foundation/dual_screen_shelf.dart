@@ -264,6 +264,24 @@ class DualScreenShelf {
         if (index < 0 || index >= comics.length) return;
         _setHidden(comics[index], args['hide'] == true);
         unawaited(_refresh());
+      case 'shelfDelete':
+        // 最近閱讀第 dy 本：從閱讀紀錄刪掉（跟歷史頁的刪除一樣）
+        final tab = arg('dx'), index = arg('dy');
+        if (tab < 0 || tab >= _tabs.length) return;
+        final comics = _tabs[tab].$3;
+        if (index < 0 || index >= comics.length) return;
+        final comic = comics[index];
+        if (comic is! History) return;
+        if (appdata.settings['clearReadingProgressOnSingleHistoryDelete'] ==
+            true) {
+          unawaited(
+            HistoryManager().clearReadingProgress(comic.id, comic.type),
+          );
+        } else {
+          HistoryManager().hide(comic.id, comic.type);
+        }
+        _setHidden(comic, false);
+        unawaited(_refresh());
       case 'shelfReveal':
         _reveal = true;
         unawaited(_refresh());

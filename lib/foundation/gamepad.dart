@@ -68,13 +68,18 @@ class Gamepad {
     if (key == LogicalKeyboardKey.gameButtonLeft1 ||
         key == LogicalKeyboardKey.gameButtonRight1) {
       if (event is KeyDownEvent) {
-        // 開著對話框、選單時不切換
+        final delta = key == LogicalKeyboardKey.gameButtonLeft1 ? -1 : 1;
         final root = App.rootNavigatorKey.currentState;
+        final pane = NaviPaneState.current;
         if (root == null || !root.canPop()) {
-          NaviPaneState.current?.switchPageBy(
-            key == LogicalKeyboardKey.gameButtonLeft1 ? -1 : 1,
-          );
+          pane?.switchPageBy(delta);
+        } else if (pane != null && pane.onActionDialog) {
+          // 切到「抽一本」開的抽卡對話框：先關掉它再接著切換
+          root.maybePop().then((closed) {
+            if (closed && !root.canPop()) pane.switchPageBy(delta);
+          });
         }
+        // 其他對話框、選單開著時不切換
       }
       return true;
     }
