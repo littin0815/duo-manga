@@ -540,12 +540,17 @@ class ComicTile extends StatelessWidget {
   }
 
   Widget _menuButton(BuildContext context) {
-    return IconButton(
-      tooltip: 'Actions'.tl,
-      icon: const Icon(Icons.more_horiz),
-      iconSize: 20,
-      onPressed: () => onLongPress(context),
-      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+    // 手把十字鍵略過這個按鈕，直接在漫畫格子間移動；選單改按 X 鍵（見 Gamepad）
+    return Focus(
+      skipTraversal: true,
+      descendantsAreTraversable: false,
+      child: IconButton(
+        tooltip: 'Actions'.tl,
+        icon: const Icon(Icons.more_horiz),
+        iconSize: 20,
+        onPressed: () => onLongPress(context),
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+      ),
     );
   }
 

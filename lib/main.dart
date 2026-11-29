@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/native_diagnostics.dart';
 import 'package:venera/foundation/session_guard.dart';
@@ -284,6 +285,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     );
     return ThemeData(
       colorScheme: colors,
+      // 用手把十字鍵移動時，看得出焦點在哪個按鈕上
+      focusColor: colors.primary.withValues(alpha: 0.28),
       sliderTheme: appSliderTheme(colors),
       fontFamily: font,
       fontFamilyFallback: fallback,
@@ -389,6 +392,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             }
 
             widget = OverlayWidget(widget);
+            if (App.isAndroid) widget = GamepadFocusRing(child: widget);
             if (App.isDesktop) {
               widget = Shortcuts(
                 shortcuts: {

@@ -85,6 +85,31 @@ class MainActivity : FlutterFragmentActivity() {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    // 手把按鍵、十字鍵：Flutter 畫面（FlutterView）沒有焦點時（例如旋轉過畫面），
+    // 按鍵會跳過 Flutter，沒人處理的 B 鍵就被系統轉成「返回」退出 App。
+    // 先把焦點拉回 FlutterView 再分派。
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (KeyEvent.isGamepadButton(code) ||
+            code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
+            code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+        ) {
+            val fv = findFlutterView(window.decorView)
+            if (fv != null && !fv.hasFocus()) fv.requestFocus()
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun findFlutterView(view: android.view.View): android.view.View? {
+        if (view is io.flutter.embedding.android.FlutterView) return view
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findFlutterView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     var volumeListen = VolumeListen()
     var listening = false
 

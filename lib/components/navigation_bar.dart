@@ -110,10 +110,73 @@ class NaviPaneState extends State<NaviPane>
       _kBottomBarHeight + MediaQuery.paddingOf(context).bottom;
 
   void onNavigatorStateChange() {
+    // 從側邊欄按鈕（搜尋、設定…）開的頁面關掉、回到分頁了
+    final depth = widget.observer.routes.length;
+    if (_actionIndex != null) {
+      if (depth > 1) {
+        _actionRouteOpened = true;
+      } else if (_actionRouteOpened) {
+        _actionIndex = null;
+        _actionRouteOpened = false;
+      }
+    }
     onRebuild(context);
   }
 
+  /// 目前的主畫面（手把 L/R 切換分頁用）。
+  static NaviPaneState? current;
+
+  /// 目前停在第幾個側邊欄按鈕（搜尋、抽漫畫、任務、設定）開的頁面；null 表示在分頁。
+  int? _actionIndex;
+  bool _actionRouteOpened = false;
+
+  void _runAction(int index) {
+    _actionIndex = index;
+    _actionRouteOpened = false;
+    widget.paneActions[index].onTap();
+  }
+
+  PaneActionEntry _trackedAction(int index) {
+    final e = widget.paneActions[index];
+    return PaneActionEntry(
+      label: e.label,
+      icon: e.icon,
+      onTap: () => _runAction(index),
+    );
+  }
+
+  /// 手把 L/R：在分頁（首頁、收藏、探索、分類）和側邊欄按鈕（搜尋、抽漫畫、
+  /// 任務、設定）之間依序切換，頭尾相接。只在分頁的第一層，或剛由側邊欄按鈕
+  /// 開的那一頁才切換（開著詳情頁之類的不切），回傳是否有切換。
+  bool switchPageBy(int delta) {
+    if (!mounted) return false;
+    final items = widget.paneItems.length;
+    final total = items + widget.paneActions.length;
+    if (total < 2) return false;
+    final depth = widget.observer.routes.length;
+    final int pos;
+    if (_actionIndex != null && depth <= 2) {
+      pos = items + _actionIndex!;
+    } else if (depth == 1) {
+      pos = currentPage;
+    } else {
+      return false;
+    }
+    final next = (pos + delta) % total;
+    if (next < items) {
+      updatePage(next);
+    } else {
+      if (depth > 1) {
+        widget.navigatorKey.currentState!.popUntil((route) => route.isFirst);
+      }
+      _runAction(next - items);
+    }
+    return true;
+  }
+
   void updatePage(int index) {
+    _actionIndex = null;
+    _actionRouteOpened = false;
     for (var listener in _naviItemTapListeners) {
       listener(index);
     }
@@ -138,11 +201,13 @@ class NaviPaneState extends State<NaviPane>
       vsync: this,
     );
     widget.observer.addListener(onNavigatorStateChange);
+    current = this;
     super.initState();
   }
 
   @override
   void dispose() {
+    if (current == this) current = null;
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
     super.dispose();
@@ -308,12 +373,12 @@ class NaviPaneState extends State<NaviPane>
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const Spacer(),
-            for (var action in widget.paneActions)
+            for (var i = 0; i < widget.paneActions.length; i++)
               Tooltip(
-                message: action.label,
+                message: widget.paneActions[i].label,
                 child: IconButton(
-                  icon: Icon(action.icon),
-                  onPressed: action.onTap,
+                  icon: Icon(widget.paneActions[i].icon),
+                  onPressed: () => _runAction(i),
                 ),
               ),
           ],
@@ -457,7 +522,7 @@ class NaviPaneState extends State<NaviPane>
                   ...List<Widget>.generate(
                     widget.paneActions.length,
                     (index) => _PaneActionWidget(
-                      entry: widget.paneActions[index],
+                      entry: _trackedAction(index),
                       showTitle: value == 3,
                       key: ValueKey(index + widget.paneItems.length),
                     ),

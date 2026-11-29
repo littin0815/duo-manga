@@ -2223,28 +2223,31 @@ class _DualKeysDialogState extends State<_DualKeysDialog> {
                 ),
               ),
             const Divider(),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  '搖桿放大倍率',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '搖桿放大倍率',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  Text('${DualScreenKeys.stickZoom.toStringAsFixed(2)} 倍'),
+                ],
               ),
             ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final zoom in DualScreenKeys.stickZoomChoices)
-                  ChoiceChip(
-                    label: Text('${zoom.toString().replaceAll(RegExp(r'\.?0+$'), '')} 倍'),
-                    selected: DualScreenKeys.stickZoom == zoom,
-                    onSelected: (_) =>
-                        setState(() => DualScreenKeys.stickZoom = zoom),
-                  ),
-              ],
+            Slider(
+              min: DualScreenKeys.stickZoomMin,
+              max: DualScreenKeys.stickZoomMax,
+              // 每 0.25 倍一格
+              divisions: ((DualScreenKeys.stickZoomMax -
+                          DualScreenKeys.stickZoomMin) /
+                      0.25)
+                  .round(),
+              value: DualScreenKeys.stickZoom,
+              label: '${DualScreenKeys.stickZoom.toStringAsFixed(2)} 倍',
+              onChanged: (v) => setState(() => DualScreenKeys.stickZoom = v),
             ),
           ],
         ),

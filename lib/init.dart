@@ -9,6 +9,7 @@ import 'package:venera/foundation/app_shortcuts.dart';
 import 'package:venera/foundation/cache_manager.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/dual_screen.dart';
+import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/eink_screen.dart';
 import 'package:venera/foundation/history.dart';
@@ -67,6 +68,7 @@ Future<void> init({bool interactive = true}) async {
   await appdata.init().wait();
   await AppTranslation.init().wait();
   if (App.isAndroid && interactive) await DualScreen.init().wait();
+  if (App.isAndroid && interactive) Gamepad.install();
   if (App.isWindows) {
     Timer.periodic(const Duration(seconds: 1), (_) {
       const methodChannel = MethodChannel('venera/method_channel');

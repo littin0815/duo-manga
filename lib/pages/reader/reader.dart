@@ -33,6 +33,7 @@ import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/eink_screen.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/gallery_layout.dart';
+import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/gallery_page_shifts.dart';
 import 'package:venera/foundation/global_state.dart';
 import 'package:venera/foundation/history.dart';
@@ -397,7 +398,7 @@ class _ReaderState extends State<Reader>
     });
     ImageTranslationService.instance.addListener(_onPageTranslated);
     DualScreenShelf.enterReader();
-    HardwareKeyboard.instance.addHandler(_onDualKey);
+    Gamepad.addOverride(_onDualKey);
     unawaited(DualScreen.open().then((_) => DualScreen.setUserTurns(dualTurns)));
     super.initState();
   }
@@ -498,7 +499,7 @@ class _ReaderState extends State<Reader>
   @override
   void dispose() {
     SessionGuard.end('reader');
-    HardwareKeyboard.instance.removeHandler(_onDualKey);
+    Gamepad.removeOverride(_onDualKey);
     _stopReadingTimer();
     _notifyReadingStatisticsChanged();
     App.rootRouteObserver.unsubscribe(this);
@@ -673,12 +674,16 @@ class _ReaderState extends State<Reader>
 
   /// 雙屏掌機的手把按鍵設定（上一頁、下一頁、開關選單）。
   ///
-  /// 掛在 [HardwareKeyboard] 上，不靠焦點：點過畫面、開關過選單後焦點可能不在
+  /// 透過 [Gamepad] 掛在 HardwareKeyboard 上，不靠焦點：點過畫面、開關過選單後焦點可能不在
   /// 閱讀頁裡，這時鍵盤事件傳不到閱讀頁，沒處理的 B 鍵會被系統當成「返回」，
   /// 一路退出閱讀頁甚至 App。綁定的鍵一律回報「已處理」（連放開也是）。
   /// 閱讀頁上面蓋著對話框或別的頁面時不處理，讓 B 鍵照常關閉它們。
   bool _onDualKey(KeyEvent event) {
-    if (!DualScreen.available || !mounted || !_readerRouteVisible) {
+    // 對話框、底部選單不是 PageRoute，_readerRouteVisible 不會跟著變，
+    // 所以直接看閱讀頁的 route 是不是最上層
+    if (!DualScreen.available ||
+        !mounted ||
+        ModalRoute.of(context)?.isCurrent == false) {
       return false;
     }
     final action = DualScreenKeys.match(event.logicalKey);

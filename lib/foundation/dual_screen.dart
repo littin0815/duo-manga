@@ -377,17 +377,20 @@ class DualScreenKeys {
 
   static const _stickZoomSetting = 'dualScreenStickZoom';
 
-  /// 推類比搖桿時的放大倍率可選的值。
-  static const stickZoomChoices = [1.25, 1.5, 2.0, 2.5, 3.0];
+  /// 推類比搖桿時的放大倍率範圍（每 0.25 倍一格）。
+  static const stickZoomMin = 1.25;
+  static const stickZoomMax = 3.0;
 
   /// 推類比搖桿時的放大倍率（預設 1.5 倍）。
   static double get stickZoom {
     final v = appdata.settings[_stickZoomSetting];
-    return v is num && v >= 1.1 && v <= 4 ? v.toDouble() : 1.5;
+    if (v is! num) return 1.5;
+    return ((v.toDouble() * 4).round() / 4).clamp(stickZoomMin, stickZoomMax);
   }
 
   static set stickZoom(double value) {
-    appdata.settings[_stickZoomSetting] = value;
+    appdata.settings[_stickZoomSetting] =
+        ((value * 4).round() / 4).clamp(stickZoomMin, stickZoomMax);
     appdata.saveData();
   }
 

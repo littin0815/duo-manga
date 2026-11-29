@@ -4,6 +4,7 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_collection_store.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/history_tasks.dart';
 import 'package:venera/foundation/log.dart';
@@ -32,6 +33,7 @@ class _HistoryPageState extends State<HistoryPage>
   void initState() {
     HistoryManager().addListener(onUpdate);
     appdata.settings.addListener(_onSettingsChanged);
+    DualScreenShelf.hiddenChanges.addListener(_onSettingsChanged);
     if (HistoryManager().length < _asyncHistoryLimit) {
       // Small dataset: load synchronously now. It's cheap, doesn't jank the
       // transition, and avoids a one-frame loading flash.
@@ -48,6 +50,7 @@ class _HistoryPageState extends State<HistoryPage>
   void dispose() {
     HistoryManager().removeListener(onUpdate);
     appdata.settings.removeListener(_onSettingsChanged);
+    DualScreenShelf.hiddenChanges.removeListener(_onSettingsChanged);
     searchTextController.dispose();
     super.dispose();
   }
@@ -105,6 +108,8 @@ class _HistoryPageState extends State<HistoryPage>
 
   List<History> get filteredComics {
     return comics.where((comic) {
+      // 首頁長按「隱藏」的漫畫，完整歷史裡也不顯示
+      if (DualScreenShelf.isHidden(comic)) return false;
       if (sourceFilterSelect.isNotEmpty &&
           !sourceFilterSelect.contains(comic.sourceKey)) {
         return false;
