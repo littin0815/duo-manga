@@ -976,20 +976,21 @@ extension on _DualScreenSecondaryAppState {
 
   void _onTabTap(int t) {
     final now = DateTime.now();
-    if (t == 0) {
-      // 最近閱讀連點 8 下：顯示隱藏的漫畫
+    if (t == _shelfTab) {
+      // 在同一個分頁（最近閱讀或收藏）連點 8 下：顯示這個分頁隱藏的漫畫
       _tabTaps = now.difference(_lastTabTap) < const Duration(milliseconds: 700)
           ? _tabTaps + 1
           : 1;
       _lastTabTap = now;
       if (_tabTaps >= 8) {
         _tabTaps = 0;
-        _sendGesture('shelfReveal', 0, 0);
+        _sendGesture('shelfReveal', t.toDouble(), 0);
       }
     } else {
-      _tabTaps = 0;
+      _tabTaps = 1;
+      _lastTabTap = now;
       // 切到別的分頁：隱藏的漫畫又藏起來
-      if (_shelfTab == 0) _sendGesture('shelfConceal', 0, 0);
+      _sendGesture('shelfConceal', 0, 0);
     }
     setState(() {
       _shelfTab = t;
@@ -998,7 +999,8 @@ extension on _DualScreenSecondaryAppState {
     });
   }
 
-  /// 最近閱讀長按（沒拖曳）跳出的選單：隱藏／取消隱藏、刪除紀錄（要再確認一次）。
+  /// 最近閱讀、收藏長按（沒拖曳）跳出的選單：隱藏／取消隱藏；
+  /// 最近閱讀另外有刪除紀錄（要再確認一次）。
   Widget _buildShelfMenu(_ShelfItem item, int index) {
     const textColor = Color(0xFFEDE7F6);
     Widget button(String text, Color color, VoidCallback onTap) {
@@ -1073,9 +1075,12 @@ extension on _DualScreenSecondaryAppState {
                             index.toDouble(), {'hide': !item.hidden});
                       },
                     ),
-                    const SizedBox(height: 8),
-                    button('刪除紀錄', const Color(0x55D9443A),
-                        () => setState(() => _menuConfirmDelete = true)),
+                    // 刪除紀錄只有最近閱讀有（收藏分頁的不是閱讀紀錄）
+                    if (_shelfTab == 0) ...[
+                      const SizedBox(height: 8),
+                      button('刪除紀錄', const Color(0x55D9443A),
+                          () => setState(() => _menuConfirmDelete = true)),
+                    ],
                   ],
                   const SizedBox(height: 8),
                   button('取消', const Color(0x22FFFFFF),
@@ -1217,8 +1222,8 @@ extension on _DualScreenSecondaryAppState {
                         if (target != null) _dragTo(items, target);
                       },
                       onLongPressEnd: (_) {
-                        // 最近閱讀長按不動：跳出隱藏選單
-                        if (!_dragMoved && _shelfTab == 0) {
+                        // 最近閱讀、收藏長按不動：跳出隱藏選單
+                        if (!_dragMoved && _shelfTab <= 1) {
                           setState(() {
                             _menuConfirmDelete = false;
                             _menuIndex = _dragIndex;

@@ -930,6 +930,20 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       : null,
                   useDeviceSettings: useDeviceSpecificSettings,
                 ),
+              if (DualScreen.available)
+                _SwitchSetting(
+                  title: '一次翻兩頁',
+                  subtitle: '雙屏翻頁模式：上下屏兩張一起換，不會重複出現同一頁',
+                  settingKey: 'dualScreenTwoPageTurn',
+                  onChanged: () {
+                    widget.onChanged?.call('dualScreenTwoPageTurn');
+                  },
+                  comicId: isEnabledSpecificSettings ? widget.comicId : null,
+                  comicSource: isEnabledSpecificSettings
+                      ? widget.comicSource
+                      : null,
+                  useDeviceSettings: useDeviceSpecificSettings,
+                ),
               if (App.isAndroid || App.isOhos)
                 _SwitchSetting(
                   title: 'Turn page by volume keys'.tl,

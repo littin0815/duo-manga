@@ -608,7 +608,26 @@ class _ReaderState extends State<Reader>
 
   /// 雙屏掌機：閱讀頁在 App 內旋轉（順時針 90° 的次數：0、1、3）。
   /// 用 RotatedBox 轉畫面而不是要求系統轉向，所以系統強制橫屏時也能轉。
-  int dualTurns = (appdata.settings['dualScreenRotation'] as int?) ?? 0;
+  /// 開了「此漫畫特定設定」時，轉向記在這本漫畫自己的設定裡（跟其他閱讀設定一樣）。
+  late int dualTurns = _readDualTurns();
+
+  int _readDualTurns() {
+    final v = appdata.settings.getReaderSetting(
+      cid,
+      type.sourceKey,
+      'dualScreenRotation',
+    );
+    return v is num && const [0, 1, 3].contains(v.toInt()) ? v.toInt() : 0;
+  }
+
+  /// 切換了「此漫畫特定設定」：重新讀這本漫畫（或全域）的轉向。
+  void _reloadDualTurns() {
+    final turns = _readDualTurns();
+    if (turns == dualTurns) return;
+    setState(() => dualTurns = turns);
+    DualScreen.setUserTurns(dualTurns);
+    _scaffoldState?.update();
+  }
 
   /// 雙屏掌機：橫屏時一頁放大貫穿上下屏。
   bool dualSpan = appdata.settings['dualScreenSpan'] == true;
@@ -629,7 +648,12 @@ class _ReaderState extends State<Reader>
         _ => 0,
       };
     });
-    appdata.settings['dualScreenRotation'] = dualTurns;
+    appdata.settings.setEffectiveReaderSetting(
+      cid,
+      type.sourceKey,
+      'dualScreenRotation',
+      dualTurns,
+    );
     appdata.saveData();
     DualScreen.setUserTurns(dualTurns);
     _scaffoldState?.update();
@@ -1280,6 +1304,11 @@ abstract mixin class _ReaderLocation {
   /// Total pages including chapter comments page (for internal page control).
   int get totalPages;
 
+  // 雙屏一次翻兩頁用（實作在 _ReaderState / _ImagePerPageHandler）
+  int get imagesPerPage;
+  bool get dualSpanActive;
+  dynamic effectiveSetting(String key);
+
   int get maxChapter;
 
   /// Original 1-based chapter numbers in reading order.
@@ -1333,6 +1362,14 @@ abstract mixin class _ReaderLocation {
     if (_imageViewController?.turnPage(true) == true) {
       return true;
     }
+    if (_twoPageTurn) {
+      if (_validatePage(page + 2)) return toPage(page + 2);
+      // 主畫面在下屏時，上屏是前一頁，下一頁還沒看過：先翻一頁補上
+      if (!DualScreen.mainIsTop && _validatePage(page + 1)) {
+        return toPage(page + 1);
+      }
+      return false;
+    }
     return toPage(page + 1);
   }
 
@@ -1341,8 +1378,24 @@ abstract mixin class _ReaderLocation {
     if (_imageViewController?.turnPage(false) == true) {
       return true;
     }
+    if (_twoPageTurn) {
+      if (_validatePage(page - 2)) return toPage(page - 2);
+      // 主畫面在上屏時，下屏是後一頁，前一頁還沒看過：先翻一頁補上
+      if (DualScreen.mainIsTop && _validatePage(page - 1)) {
+        return toPage(page - 1);
+      }
+      return false;
+    }
     return toPage(page - 1);
   }
+
+  /// 雙屏一次翻兩頁：只在翻頁模式、上下屏各顯示一張（沒開跨屏、每頁一張）時。
+  bool get _twoPageTurn =>
+      DualScreen.available &&
+      mode.isGallery &&
+      imagesPerPage == 1 &&
+      !dualSpanActive &&
+      effectiveSetting('dualScreenTwoPageTurn') == true;
 
   int _animationCount = 0;
 

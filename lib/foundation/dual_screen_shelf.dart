@@ -38,25 +38,34 @@ class DualScreenShelf {
   /// 最近閱讀裡被隱藏的漫畫。
   static const _hiddenSetting = 'dualShelfHidden';
 
-  /// 最近閱讀的分頁標籤連點 8 下後為 true：隱藏的漫畫暫時顯示在最上面；
-  /// 切到別的分頁或進閱讀頁就又藏起來。
+  /// 收藏分頁裡被隱藏的漫畫（跟最近閱讀分開記）。
+  static const _hiddenFavSetting = 'dualShelfHiddenFav';
+
+  /// 最近閱讀（0）／收藏（1）分頁標籤連點 8 下後為 true：那個分頁隱藏的漫畫
+  /// 暫時顯示在最上面；切到別的分頁或進閱讀頁就又藏起來。
   static bool _reveal = false;
+  static bool _revealFav = false;
 
   /// (分頁代號, 標題, 漫畫)
   static final _tabs = <(String, String, List<Comic>)>[];
 
-  static Set<String> get _hidden {
-    final v = appdata.settings[_hiddenSetting];
+  static Set<String> _readHidden(String setting) {
+    final v = appdata.settings[setting];
     return v is List ? {for (final e in v) e.toString()} : <String>{};
   }
 
-  static void _setHidden(Comic comic, bool hide) {
-    final hidden = _hidden;
+  static Set<String> get _hidden => _readHidden(_hiddenSetting);
+
+  static Set<String> get _hiddenFav => _readHidden(_hiddenFavSetting);
+
+  static void _setHidden(Comic comic, bool hide, {bool favorites = false}) {
+    final setting = favorites ? _hiddenFavSetting : _hiddenSetting;
+    final hidden = _readHidden(setting);
     final key = _comicKey(comic);
     if (hide ? !hidden.add(key) : !hidden.remove(key)) return;
-    appdata.settings[_hiddenSetting] = hidden.toList();
+    appdata.settings[setting] = hidden.toList();
     appdata.saveData();
-    hiddenChanges.value++;
+    if (!favorites) hiddenChanges.value++;
   }
 
   /// 隱藏清單變動時遞增（首頁的歷史和另一個螢幕的書架共用同一份清單）。
@@ -96,6 +105,7 @@ class DualScreenShelf {
   static void enterReader() {
     _reading = true;
     _reveal = false;
+    _revealFav = false;
     _generation++;
     _refreshTimer?.cancel();
   }
@@ -189,6 +199,14 @@ class DualScreenShelf {
       if (_reveal) ...orderedRecent.where((c) => hidden.contains(_comicKey(c))),
       ...orderedRecent.where((c) => !hidden.contains(_comicKey(c))),
     ];
+    // 收藏：一樣，隱藏的拿掉；連點 8 下收藏分頁時放在最上面
+    final hiddenFav = _hiddenFav;
+    final orderedFav = _applyOrder(favId, favorites);
+    final shownFav = [
+      if (_revealFav)
+        ...orderedFav.where((c) => hiddenFav.contains(_comicKey(c))),
+      ...orderedFav.where((c) => !hiddenFav.contains(_comicKey(c))),
+    ];
     _tabs
       ..clear()
       ..add((
@@ -199,7 +217,7 @@ class DualScreenShelf {
       ..add((
         favId,
         folder ?? '收藏',
-        _applyOrder(favId, favorites).take(_maxItems).toList(),
+        shownFav.take(_maxItems).toList(),
       ));
 
     await DualScreen.showShelf(
@@ -212,7 +230,9 @@ class DualScreenShelf {
                 {
                   'title': c.title,
                   'subtitle': (c.subtitle ?? '').trim(),
-                  if (id == 'recent' && hidden.contains(_comicKey(c)))
+                  if (id == 'recent'
+                      ? hidden.contains(_comicKey(c))
+                      : hiddenFav.contains(_comicKey(c)))
                     'hidden': true,
                 },
             ],
@@ -257,12 +277,16 @@ class DualScreenShelf {
       case 'shelfMove':
         _move(arg('dx'), arg('dy'), arg('to'));
       case 'shelfHide':
-        // 最近閱讀第 dy 本：hide 為 true 隱藏，false 取消隱藏
+        // 第 dx 個分頁（最近閱讀／收藏）第 dy 本：hide 為 true 隱藏，false 取消隱藏
         final tab = arg('dx'), index = arg('dy');
         if (tab < 0 || tab >= _tabs.length) return;
         final comics = _tabs[tab].$3;
         if (index < 0 || index >= comics.length) return;
-        _setHidden(comics[index], args['hide'] == true);
+        _setHidden(
+          comics[index],
+          args['hide'] == true,
+          favorites: _tabs[tab].$1 != 'recent',
+        );
         unawaited(_refresh());
       case 'shelfDelete':
         // 最近閱讀第 dy 本：從閱讀紀錄刪掉（跟歷史頁的刪除一樣）
@@ -283,11 +307,17 @@ class DualScreenShelf {
         _setHidden(comic, false);
         unawaited(_refresh());
       case 'shelfReveal':
-        _reveal = true;
+        // dx：0 最近閱讀、1 收藏
+        if (arg('dx') == 1) {
+          _revealFav = true;
+        } else {
+          _reveal = true;
+        }
         unawaited(_refresh());
       case 'shelfConceal':
-        if (!_reveal) return;
+        if (!_reveal && !_revealFav) return;
         _reveal = false;
+        _revealFav = false;
         unawaited(_refresh());
       case 'shelfFolder':
         // dx 是資料夾在清單裡的位置，-1 是全部

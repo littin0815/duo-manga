@@ -1521,6 +1521,9 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
             if (key == "readerKeepScreenOn" || scopeChanged) {
               context.reader._syncScreenOn();
             }
+            if (scopeChanged) {
+              context.reader._reloadDualTurns();
+            }
             if (key == "showSystemStatusBar" || scopeChanged) {
               final showSystemStatusBar =
                   appdata.settings.getReaderSetting(
