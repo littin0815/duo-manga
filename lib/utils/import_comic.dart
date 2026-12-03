@@ -42,7 +42,7 @@ class ImportComic {
   final bool copyToLocal;
   final void Function(ImportComicProgress progress)? onProgress;
 
-  const ImportComic({
+  ImportComic({
     this.selectedFolder,
     this.copyToLocal = true,
     this.onProgress,
@@ -372,6 +372,10 @@ class ImportComic {
             imported[selectedFolder]!.add(result);
           }
         }
+        if (imported[selectedFolder]!.isEmpty) {
+          App.rootContext.showMessage(message: "No valid comics found".tl);
+          return false;
+        }
       }
     } catch (e, s) {
       Log.error("Import Comic", e.toString(), s);
@@ -382,11 +386,14 @@ class ImportComic {
 
   /// 文件夹自动判定:返回 kind('cbz'|'single'|'multi')、guessMulti、选中的 dir。
   Future<({String kind, bool guessMulti, Directory dir})?> inspectFolder() async {
-    final picker = DirectoryPicker();
+    // 匯入完之前留著選擇器：它被回收時會清掉暫存的資料夾。
+    final picker = _folderPicker = DirectoryPicker();
     final path = await picker.pickDirectory();
     if (path == null) return null;
 
     var hasArchive = false;
+    var hasNovelInRoot = false;
+    final subDirs = <Directory>[];
     var hasVeneraComics = false;
     var hasSubDir = false;
     var hasImageInRoot = false;
@@ -398,8 +405,10 @@ class ImportComic {
       final name = e.name.toLowerCase();
       if (e is Directory) {
         hasSubDir = true;
+        subDirs.add(e);
       } else if (e is File) {
         final ext = name.split('.').last;
+        if (_novelExts.contains(ext)) hasNovelInRoot = true;
         if (ext == 'venera_comics') hasVeneraComics = true;
         if (CBZ.archiveExts.contains(ext)) hasArchive = true;
         if (imgExt.contains(ext)) hasImageInRoot = true;
@@ -411,6 +420,13 @@ class ImportComic {
       return (kind: 'venera_comics', guessMulti: false, dir: path);
     }
     if (hasArchive) return (kind: 'cbz', guessMulti: false, dir: path);
+    // 小說資料夾（EPUB／TXT，或子資料夾裡是 EPUB／TXT）交給小說書庫匯入，
+    // 不然漫畫匯入器找不到圖片，會默默匯入 0 本。
+    // 根目錄的 readme.txt 之類不算：子資料夾裡有圖片就仍當漫畫。
+    final sub = hasImageInRoot ? -1 : await _scanSubDirsForNovels(subDirs);
+    if (sub == 1 || (sub == 0 && hasNovelInRoot)) {
+      return (kind: 'novel', guessMulti: false, dir: path);
+    }
     if (!hasSubDir && hasImageInRoot) {
       return (kind: 'single', guessMulti: false, dir: path);
     }
@@ -418,6 +434,31 @@ class ImportComic {
     // 否则倾向多本(每个子文件夹一本)。用户可在确认弹窗中改正。
     final guessMulti = !(hasMetaInRoot || hasImageInRoot);
     return (kind: guessMulti ? 'multi' : 'single', guessMulti: guessMulti, dir: path);
+  }
+
+  static const _novelExts = ['epub', 'txt'];
+
+  /// 選資料夾後一直留到匯入結束（被回收時會清掉暫存的資料夾）。
+  // ignore: unused_field
+  DirectoryPicker? _folderPicker;
+
+  /// 看子資料夾裡的檔案：有圖片或壓縮檔 → -1（漫畫）；只有小說檔 → 1；都沒有 → 0。
+  Future<int> _scanSubDirsForNovels(List<Directory> dirs) async {
+    const imgExt = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'jpe'];
+    var novels = false;
+    for (final d in dirs) {
+      try {
+        await for (final e in d.list()) {
+          if (e is! File) continue;
+          final ext = e.name.toLowerCase().split('.').last;
+          if (imgExt.contains(ext) || CBZ.archiveExts.contains(ext)) {
+            return -1;
+          }
+          if (_novelExts.contains(ext)) novels = true;
+        }
+      } catch (_) {}
+    }
+    return novels ? 1 : 0;
   }
 
   Future<bool> localDownloads() async {

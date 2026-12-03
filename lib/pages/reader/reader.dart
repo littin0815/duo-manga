@@ -15,6 +15,7 @@ import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/components/custom_slider.dart';
+import 'package:venera/components/page_curl.dart';
 import 'package:venera/components/rich_comment_content.dart';
 import 'package:venera/components/window_frame.dart';
 import 'package:venera/foundation/app.dart';
@@ -638,6 +639,13 @@ class _ReaderState extends State<Reader>
       dualSpan &&
       mode.isGallery &&
       (DualScreen.displayTurns + dualTurns) % 4 == 0;
+
+  /// 雙屏當成一本書攤開：主畫面放前面那一頁嗎（左到右時左邊的螢幕放前一頁、
+  /// 右到左時右邊的、上下疊時上面的）。
+  bool get dualMainFirst => DualScreen.mainShowsEarlier(
+        DualScreen.available ? dualTurns : 0,
+        rtl: mode == ReaderMode.galleryRightToLeft,
+      );
 
   void cycleDualRotation() {
     setState(() {
@@ -1307,6 +1315,7 @@ abstract mixin class _ReaderLocation {
   // 雙屏一次翻兩頁用（實作在 _ReaderState / _ImagePerPageHandler）
   int get imagesPerPage;
   bool get dualSpanActive;
+  bool get dualMainFirst;
   dynamic effectiveSetting(String key);
 
   int get maxChapter;
@@ -1364,8 +1373,8 @@ abstract mixin class _ReaderLocation {
     }
     if (_twoPageTurn) {
       if (_validatePage(page + 2)) return toPage(page + 2);
-      // 主畫面在下屏時，上屏是前一頁，下一頁還沒看過：先翻一頁補上
-      if (!DualScreen.mainIsTop && _validatePage(page + 1)) {
+      // 主畫面放後一頁時，另一個螢幕是前一頁，下一頁還沒看過：先翻一頁補上
+      if (!dualMainFirst && _validatePage(page + 1)) {
         return toPage(page + 1);
       }
       return false;
@@ -1380,8 +1389,8 @@ abstract mixin class _ReaderLocation {
     }
     if (_twoPageTurn) {
       if (_validatePage(page - 2)) return toPage(page - 2);
-      // 主畫面在上屏時，下屏是後一頁，前一頁還沒看過：先翻一頁補上
-      if (DualScreen.mainIsTop && _validatePage(page - 1)) {
+      // 主畫面放前一頁時，另一個螢幕是後一頁，前一頁還沒看過：先翻一頁補上
+      if (dualMainFirst && _validatePage(page - 1)) {
         return toPage(page - 1);
       }
       return false;

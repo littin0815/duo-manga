@@ -10,6 +10,7 @@ import 'package:venera/pages/comic_details_page/comic_page.dart';
 import 'package:venera/pages/webdav_migration_dialog.dart';
 import 'package:venera/pages/downloading_page.dart';
 import 'package:venera/pages/favorites/favorites_page.dart';
+import 'package:venera/pages/novel/novel_shelf_page.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/translations.dart';
 import 'package:venera/utils/venera_comics.dart' show translationComicsForExport;
@@ -99,6 +100,16 @@ class _LocalComicsPageState extends State<LocalComicsPage>
   }
 
   late TabController _tabController;
+
+  /// 「本地」頁上方切換到小說（記住上次選的）。
+  bool _novel = appdata.settings['localPageNovel'] == true;
+
+  void _switchKind(bool novel) {
+    if (novel == _novel) return;
+    setState(() => _novel = novel);
+    appdata.settings['localPageNovel'] = novel;
+    appdata.saveData();
+  }
 
   @override
   void initState() {
@@ -266,6 +277,7 @@ class _LocalComicsPageState extends State<LocalComicsPage>
 
   @override
   Widget build(BuildContext context) {
+    if (_novel) return NovelShelfPage(onSwitchKind: _switchKind);
     List<Widget> selectActions = [
       IconButton(
           icon: const Icon(Icons.select_all),
@@ -351,7 +363,10 @@ class _LocalComicsPageState extends State<LocalComicsPage>
               ),
               title: multiSelectMode
                   ? Text(selectedItems.length.toString())
-                  : Text("Local".tl),
+                  : Align(
+                      alignment: Alignment.centerLeft,
+                      child: LocalKindSwitch(novel: false, onChanged: _switchKind),
+                    ),
               actions: multiSelectMode ? selectActions : normalActions,
             )
           else if (searchMode)

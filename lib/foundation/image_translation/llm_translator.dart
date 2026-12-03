@@ -480,6 +480,7 @@ abstract class LlmTranslator {
     String targetLang, {
     Map<String, String> glossary = const {},
     String sourceLang = 'auto',
+    String? systemPrompt,
   }) async {
     if (texts.isEmpty) {
       return const LlmTranslationResult([], {});
@@ -503,7 +504,8 @@ abstract class LlmTranslator {
       return _translateBatchPublic(texts, targetLang);
     }
     var target = TranslationTargets.promptName(targetLang);
-    var systemPrompt = LlmPromptStore.resolve(target);
+    // 小說翻譯用自己的提示詞（漫畫的提示詞是針對對白氣泡寫的）
+    systemPrompt ??= LlmPromptStore.resolve(target);
     var payload = jsonEncode({
       if (glossary.isNotEmpty) 'glossary': glossary,
       'lines': [

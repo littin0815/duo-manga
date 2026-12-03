@@ -2350,6 +2350,9 @@ class _ContinuousDual {
     final zoom = state.photoViewController;
     final scale = zoom.scale ?? 1.0;
     switch (kind) {
+      case 'tap':
+        state.context.readerScaffold._gestureDetectorState
+            ?.onOtherScreenTap(dx, dy);
       case 'scrollBy':
         // 放大時，上下捲動的距離要換回沒放大的單位；左右是移動放大後的畫面
         pos.jumpTo(

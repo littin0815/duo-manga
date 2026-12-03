@@ -10,7 +10,11 @@ import 'package:venera/foundation/dual_screen.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/log.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_models.dart';
 import 'package:venera/pages/comic_details_page/comic_page.dart';
+import 'package:venera/pages/novel/novel_detail_page.dart';
+import 'package:venera/utils/io.dart';
 
 /// 雙屏掌機：不在閱讀頁時，另一個螢幕顯示書架（最近閱讀、收藏）。
 /// 點書架上的漫畫，就在主畫面打開那本漫畫的詳情頁；長按可以拖曳調整位置；
@@ -47,7 +51,7 @@ class DualScreenShelf {
   static bool _revealFav = false;
 
   /// (分頁代號, 標題, 漫畫)
-  static final _tabs = <(String, String, List<Comic>)>[];
+  static final _tabs = <(String, String, List<Object>)>[];
 
   static Set<String> _readHidden(String setting) {
     final v = appdata.settings[setting];
@@ -58,7 +62,7 @@ class DualScreenShelf {
 
   static Set<String> get _hiddenFav => _readHidden(_hiddenFavSetting);
 
-  static void _setHidden(Comic comic, bool hide, {bool favorites = false}) {
+  static void _setHidden(Object comic, bool hide, {bool favorites = false}) {
     final setting = favorites ? _hiddenFavSetting : _hiddenSetting;
     final hidden = _readHidden(setting);
     final key = _comicKey(comic);
@@ -116,6 +120,60 @@ class DualScreenShelf {
     _listening = true;
     HistoryManager().addListener(_scheduleRefresh);
     LocalFavoritesManager().addListener(_scheduleRefresh);
+    NovelManager().addListener(_scheduleRefresh);
+  }
+
+  /// 小說分頁的套書（順序和另一個螢幕上的一樣）。
+  static List<NovelSeries> _novels = const [];
+
+  /// 小說分頁是第幾個分頁。
+  static int get _novelTab => _tabs.length;
+
+  static Map<String, Object?> _novelItem(Novel b) => {
+        'title': b.title,
+        'subtitle': b.readAt == null
+            ? '未讀'
+            : b.percent >= 0.995
+                ? '讀完'
+                : '${(b.percent * 100).round()}%',
+        'progress': b.percent,
+      };
+
+  static Future<void> _sendCover(
+    String? path,
+    int tab,
+    int index, {
+    int? sub,
+    required int generation,
+  }) async {
+    if (path == null) return;
+    try {
+      final (pixels, width, height) = await DualScreen.decodeImage(
+        ResizeImage(FileImage(File(path)), width: _coverWidth, allowUpscaling: false),
+        timeout: const Duration(seconds: 20),
+      );
+      if (generation != _generation) return;
+      await DualScreen.showShelfCover(tab, index, pixels, width, height, sub: sub);
+    } catch (e) {
+      // 單一封面失敗就略過，格子上顯示書名
+    }
+  }
+
+  /// 另一個螢幕展開了第 [index] 套：把這套每一本的封面送過去。
+  static Future<void> _sendSeriesCovers(int index) async {
+    if (index < 0 || index >= _novels.length) return;
+    final generation = _generation;
+    final series = _novels[index];
+    for (var i = 0; i < series.books.length; i++) {
+      if (generation != _generation) return;
+      await _sendCover(
+        NovelManager().coverPathOf(series.books[i]),
+        _novelTab,
+        index,
+        sub: i,
+        generation: generation,
+      );
+    }
   }
 
   static void _scheduleRefresh() {
@@ -126,7 +184,11 @@ class DualScreenShelf {
     });
   }
 
-  static String _comicKey(Comic c) => '${c.sourceKey}|${c.id}';
+  static String _comicKey(Object c) => switch (c) {
+        Novel() => 'novel|${c.id}',
+        Comic() => '${c.sourceKey}|${c.id}',
+        _ => '',
+      };
 
   static String? get _folder {
     final f = appdata.settings[_folderSetting];
@@ -139,14 +201,14 @@ class DualScreenShelf {
 
   /// 套用使用者排的順序：沒排過的（例如剛讀的）放最前面，照原本的順序；
   /// 排過的照使用者的順序接在後面。
-  static List<Comic> _applyOrder(String tabId, List<Comic> comics) {
+  static List<Object> _applyOrder(String tabId, List<Object> comics) {
     final stored = appdata.settings[_orderSetting];
     final order = stored is Map && stored[tabId] is List
         ? (stored[tabId] as List).map((e) => e.toString()).toList()
         : const <String>[];
     if (order.isEmpty) return comics;
     final byKey = {for (final c in comics) _comicKey(c): c};
-    final ordered = <Comic>[];
+    final ordered = <Object>[];
     for (final k in order) {
       final c = byKey.remove(k);
       if (c != null) ordered.add(c);
@@ -155,7 +217,7 @@ class DualScreenShelf {
     return [...fresh, ...ordered];
   }
 
-  static void _saveOrder(String tabId, List<Comic> comics) {
+  static void _saveOrder(String tabId, List<Object> comics) {
     final stored = appdata.settings[_orderSetting];
     final map = stored is Map
         ? Map<String, dynamic>.from(stored)
@@ -167,7 +229,7 @@ class DualScreenShelf {
 
   static Future<void> _refresh() async {
     final generation = ++_generation;
-    List<Comic> recent = const [];
+    List<Object> recent = const [];
     List<Comic> favorites = const [];
     List<String> folders = const [];
     final folder = _folder;
@@ -175,6 +237,26 @@ class DualScreenShelf {
       recent = HistoryManager().getRecent();
     } catch (e) {
       Log.error('DualScreenShelf', 'Failed to load history: $e');
+    }
+    // 最近閱讀也放讀過的小說，和漫畫照最後閱讀的時間排在一起
+    try {
+      await NovelManager().ensureInit();
+      final novels = [
+        for (final s in NovelManager().allSeries())
+          for (final b in s.books)
+            if (b.readAt != null) b,
+      ];
+      if (novels.isNotEmpty) {
+        DateTime timeOf(Object o) => switch (o) {
+              Novel() => o.readAt!,
+              History() => o.time,
+              _ => DateTime.fromMillisecondsSinceEpoch(0),
+            };
+        recent = [...recent, ...novels]
+          ..sort((a, b) => timeOf(b).compareTo(timeOf(a)));
+      }
+    } catch (e) {
+      Log.error('DualScreenShelf', 'Failed to load novel history: $e');
     }
     try {
       final manager = LocalFavoritesManager();
@@ -220,6 +302,15 @@ class DualScreenShelf {
         shownFav.take(_maxItems).toList(),
       ));
 
+    try {
+      await NovelManager().ensureInit();
+      _novels = NovelManager().allSeries().take(_maxItems).toList();
+    } catch (e) {
+      _novels = const [];
+      Log.error('DualScreenShelf', 'Failed to load novels: $e');
+    }
+    if (generation != _generation) return;
+
     await DualScreen.showShelf(
       [
         for (final (id, title, comics) in _tabs)
@@ -228,8 +319,13 @@ class DualScreenShelf {
             'items': [
               for (final c in comics)
                 {
-                  'title': c.title,
-                  'subtitle': (c.subtitle ?? '').trim(),
+                  if (c is Novel) ...{
+                    'title': c.title,
+                    'subtitle': '小說 · ${_novelItem(c)['subtitle']}',
+                  } else if (c is Comic) ...{
+                    'title': c.title,
+                    'subtitle': (c.subtitle ?? '').trim(),
+                  },
                   if (id == 'recent'
                       ? hidden.contains(_comicKey(c))
                       : hiddenFav.contains(_comicKey(c)))
@@ -241,9 +337,36 @@ class DualScreenShelf {
               'folder': folder,
             },
           },
+        {
+          'title': '小說',
+          'kind': 'novel',
+          'empty': '還沒有小說\n在「本地」頁切到「小說」匯入',
+          'items': [
+            for (final s in _novels)
+              s.isSingle
+                  ? {..._novelItem(s.books.first), 'id': s.id}
+                  : {
+                      'id': s.id,
+                      'title': s.title,
+                      'subtitle': '${s.books.length} 本',
+                      'books': [for (final b in s.books) _novelItem(b)],
+                    },
+          ],
+        },
       ],
       background: _background,
     );
+
+    // 小說封面先送（數量少），再送漫畫的
+    for (var i = 0; i < _novels.length; i++) {
+      if (generation != _generation) return;
+      await _sendCover(
+        NovelManager().seriesCoverPath(_novels[i]),
+        _novelTab,
+        i,
+        generation: generation,
+      );
+    }
 
     // 封面一張一張載入、送過去；書架被重新整理或進了閱讀頁就停。
     // 用漫畫本身找目前的位置，使用者在載入途中拖曳換位也不會送錯格。
@@ -251,7 +374,13 @@ class DualScreenShelf {
       final comics = _tabs[t].$3;
       for (final comic in [...comics]) {
         if (generation != _generation) return;
-        final provider = findImageProvider(comic);
+        final ImageProvider? provider;
+        if (comic is Novel) {
+          final path = NovelManager().coverPathOf(comic);
+          provider = path == null ? null : FileImage(File(path));
+        } else {
+          provider = findImageProvider(comic as Comic);
+        }
         if (provider == null) continue;
         try {
           final (pixels, width, height) = await DualScreen.decodeImage(
@@ -272,6 +401,17 @@ class DualScreenShelf {
   static void _onShelfEvent(String kind, Map<String, dynamic> args) {
     int arg(String name) => (args[name] as num?)?.toInt() ?? 0;
     switch (kind) {
+      case 'shelfOpen' when arg('dx') == _novelTab:
+        // 小說：第 dy 套；sub 是套書裡的第幾本（只有一本的套書沒有 sub）
+        final index = arg('dy');
+        if (index < 0 || index >= _novels.length) return;
+        final books = _novels[index].books;
+        final sub = (args['sub'] as num?)?.toInt() ?? 0;
+        if (sub < 0 || sub >= books.length) return;
+        final book = NovelManager().findBook(books[sub].id) ?? books[sub];
+        _openNovel(book);
+      case 'shelfExpand':
+        unawaited(_sendSeriesCovers(arg('dy')));
       case 'shelfOpen':
         _open(arg('dx'), arg('dy'));
       case 'shelfMove':
@@ -295,6 +435,12 @@ class DualScreenShelf {
         final comics = _tabs[tab].$3;
         if (index < 0 || index >= comics.length) return;
         final comic = comics[index];
+        if (comic is Novel) {
+          // 小說沒有閱讀紀錄可刪：從最近閱讀藏起來
+          _setHidden(comic, true);
+          unawaited(_refresh());
+          return;
+        }
         if (comic is! History) return;
         if (appdata.settings['clearReadingProgressOnSingleHistoryDelete'] ==
             true) {
@@ -343,12 +489,23 @@ class DualScreenShelf {
     _saveOrder(id, comics);
   }
 
+  /// 小說和漫畫一樣先開介紹頁。
+  static void _openNovel(Novel book) {
+    final context = App.mainNavigatorKey?.currentContext ?? App.rootContext;
+    context.to(() => NovelDetailPage(book: book));
+  }
+
   /// 另一個螢幕上點了書架的第 [tab] 個分頁、第 [index] 本漫畫。
   static void _open(int tab, int index) {
     if (tab < 0 || tab >= _tabs.length) return;
     final comics = _tabs[tab].$3;
     if (index < 0 || index >= comics.length) return;
     final comic = comics[index];
+    if (comic is Novel) {
+      _openNovel(NovelManager().findBook(comic.id) ?? comic);
+      return;
+    }
+    if (comic is! Comic) return;
     App.mainNavigatorKey?.currentContext?.to(
       () => ComicPage(
         id: comic.id,

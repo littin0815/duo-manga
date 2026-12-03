@@ -1619,6 +1619,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         width: width,
         addBottomPadding: addBottomPadding,
         dismissible: true,
+        // 側欄跟著漫畫的方向轉
+        quarterTurns: DualScreen.available ? context.reader.dualTurns : 0,
       ).whenComplete(() {
         _gestureDetectorState?.clearIgnoreNextTap();
       });
@@ -1664,6 +1666,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         comicTitle: context.reader.widget.name,
         chapterTitle: chapterTitle,
       ),
+      quarterTurns: DualScreen.available ? context.reader.dualTurns : 0,
     );
   }
 

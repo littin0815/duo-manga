@@ -71,3 +71,7 @@ app_chapters_raw.json
 
 # 雙屏漫畫：編譯好的 APK 只放 GitHub Release，不進倉庫
 /dist/
+
+# 本機測試用的小說檔案、影片素材（有版權，不進倉庫）
+/測試用小說/
+/video-assets/

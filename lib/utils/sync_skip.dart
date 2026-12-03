@@ -74,6 +74,7 @@ const syncSkipCategories = <SyncSkipCategory>[
       "tapZoneLeft",
       "tapZoneRight",
       "enablePageAnimation",
+      "pageTurnStyle",
       "autoPageTurningInterval",
       "autoPageTurningMode",
       "autoScrollSpeed",

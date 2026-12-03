@@ -8,6 +8,7 @@ class _GalleryMode extends StatefulWidget {
 }
 
 class _GalleryModeState extends State<_GalleryMode>
+    with SingleTickerProviderStateMixin
     implements _ImageViewController {
   late PageController controller;
 
@@ -144,7 +145,8 @@ class _GalleryModeState extends State<_GalleryMode>
     if (!mounted) return;
     bool forward;
     if (kind == 'tap') {
-      forward = DualScreen.mainIsTop;
+      context.readerScaffold._gestureDetectorState?.onOtherScreenTap(dx, dy);
+      return;
     } else {
       switch (reader.mode) {
         case ReaderMode.galleryTopToBottom:
@@ -175,6 +177,8 @@ class _GalleryModeState extends State<_GalleryMode>
     }
     keyRepeatTimer?.cancel();
     _precacheTimer?.cancel();
+    _endCurl();
+    _curl.dispose();
     for (final watch in _watching.values.toList()) {
       watch.cancel();
     }
@@ -207,6 +211,43 @@ class _GalleryModeState extends State<_GalleryMode>
 
   void _increaseFingers() {
     fingers++;
+  }
+
+  // 單指滑動翻頁：頁面不跟著手指移動，放手時照方向翻一頁
+  Offset? _swipeStart;
+  DateTime _swipeTime = DateTime(0);
+  bool _swipeMulti = false;
+
+  void _onSwipeEnd(Offset end) {
+    final start = _swipeStart;
+    _swipeStart = null;
+    if (start == null || _swipeMulti || isLongPressing || isImageZoomed) return;
+    // 一次翻一頁時頁面本來就跟著手指滑，不用另外判斷
+    if (!reader._twoPageTurn) return;
+    if (DateTime.now().difference(_swipeTime) > const Duration(milliseconds: 600)) {
+      return;
+    }
+    final d = end - start;
+    final vertical = reader.mode == ReaderMode.galleryTopToBottom;
+    // 評論頁是上下捲的列表：上到下模式時不搶它的滑動
+    if (vertical && isChapterCommentsPage(reader.page)) return;
+    final along = vertical ? d.dy : d.dx;
+    final across = vertical ? d.dx : d.dy;
+    if (along.abs() < 48 || along.abs() < across.abs() * 1.5) return;
+    final forward = switch (reader.mode) {
+      ReaderMode.galleryRightToLeft => along > 0,
+      _ => along < 0,
+    };
+    // 和點擊翻頁一樣：超過這一章的頭尾就換到相鄰的章節
+    if (forward) {
+      if (!reader.toNextPage() && !reader.isLastChapterOfGroup) {
+        reader.toNextChapter();
+      }
+    } else {
+      if (!reader.toPrevPage() && !reader.isFirstChapterOfGroup) {
+        reader.toPrevChapter(toLastPage: true);
+      }
+    }
   }
 
   void _decreaseFingers() {
@@ -673,13 +714,22 @@ class _GalleryModeState extends State<_GalleryMode>
     }
     final gallery = Listener(
       onPointerDown: (event) {
+        if (fingers == 0) {
+          _swipeStart = event.localPosition;
+          _swipeTime = DateTime.now();
+          _swipeMulti = false;
+        } else {
+          _swipeMulti = true;
+        }
         _increaseFingers();
       },
       onPointerUp: (event) {
         _decreaseFingers();
+        if (fingers == 0) _onSwipeEnd(event.localPosition);
       },
       onPointerCancel: (event) {
         _decreaseFingers();
+        _swipeMulti = true;
       },
       onPointerMove: (event) {
         if (isLongPressing) {
@@ -697,6 +747,12 @@ class _GalleryModeState extends State<_GalleryMode>
         backgroundDecoration: BoxDecoration(
           color: reader.readerBackgroundColor,
         ),
+        // 不用手指拖著頁面左右滑：滑一下就照閱讀方向翻頁（翻頁動畫），
+        // 見 [_onSwipeEnd]
+        // 一次翻兩頁：頁面不跟著手指橫向滑動，放手後用翻頁動畫換頁；
+        // 一次翻一頁：照原本的，頁面跟著手指滑
+        scrollPhysics:
+            reader._twoPageTurn ? const NeverScrollableScrollPhysics() : null,
         reverse: reader.mode == ReaderMode.galleryRightToLeft,
         scrollDirection: reader.mode == ReaderMode.galleryTopToBottom
             ? Axis.vertical
@@ -827,7 +883,13 @@ class _GalleryModeState extends State<_GalleryMode>
     );
     return NotificationListener<ScrollEndNotification>(
       onNotification: _onPagerSettled,
-      child: gallery,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RepaintBoundary(key: _curlKey, child: gallery),
+          if (_curlFront != null || _curlUnder != null) _buildCurlOverlay(),
+        ],
+      ),
     );
   }
 
@@ -907,9 +969,10 @@ class _GalleryModeState extends State<_GalleryMode>
     );
   }
 
-  /// 雙屏：上螢幕永遠是較前面的那一頁。主畫面在上螢幕時，另一個螢幕顯示
-  /// 下一張圖；主畫面在下螢幕時，另一個螢幕顯示上一張圖。章節頭尾沒有相鄰
-  /// 的圖、或在評論頁時，另一個螢幕留空。
+  /// 雙屏當成一本書攤開：閱讀方向開頭那一邊的螢幕放較前面的那一頁
+  /// （左到右時左邊、右到左時右邊、上下疊時上面）。主畫面放前一頁時，另一個
+  /// 螢幕顯示下一張圖；否則顯示上一張圖。章節頭尾沒有相鄰的圖、或在評論頁時，
+  /// 另一個螢幕留空。
   void _syncDualScreen() {
     if (!DualScreen.available) return;
     final background = reader.readerBackgroundColor.toARGB32();
@@ -941,7 +1004,7 @@ class _GalleryModeState extends State<_GalleryMode>
       );
       return;
     }
-    final other = DualScreen.mainIsTop ? end : start - 1;
+    final other = reader.dualMainFirst ? end : start - 1;
     if (other < 0 || other >= images.length) {
       DualScreen.clear(background: background);
       return;
@@ -951,10 +1014,14 @@ class _GalleryModeState extends State<_GalleryMode>
       context,
       other + 1,
     );
-    DualScreen.showImage(
+    // 跨屏翻頁：新的一頁和翻頁指令一起送，下屏同步翻它那一半
+    final flip = _pendingFlip;
+    _pendingFlip = null;
+    _otherShown = DualScreen.showImage(
       '${reader.chapter}:${provider.key}',
       provider,
       background: background,
+      flip: flip,
     );
   }
 
@@ -1114,12 +1181,239 @@ class _GalleryModeState extends State<_GalleryMode>
         : Row(children: imageWidgets);
   }
 
+  // ---------------- 書本翻頁 ----------------
+
+  final _curlKey = GlobalKey();
+  late final AnimationController _curl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 520),
+  );
+  ui.Image? _curlFront;
+  ui.Image? _curlUnder;
+  CurlDirection _curlDir = CurlDirection.left;
+  int _curlGen = 0;
+
+  bool get _bookTurn => !reader.dualSpanActive;
+
+  // 跨兩屏翻頁：紙繞著兩屏之間的轉軸從一個螢幕翻到另一個螢幕
+  static const _flipDuration = Duration(milliseconds: 640);
+  bool _flipCross = false;
+  bool _flipForward = true;
+  Map<String, Object?>? _pendingFlip;
+  Future<void>? _otherShown;
+
+  bool get _canFlip =>
+      DualScreen.canHingeFlip && !reader.dualSpanActive;
+
+  /// 雙屏：拍下主畫面，換到 [page]（另一個螢幕的新頁帶著翻頁指令送過去），
+  /// 再兩邊各翻一半。拍不到畫面時回傳 null。
+  Future<void>? _flipToPage(int page) {
+    final current = controller.page?.round() ?? reader.page;
+    if (page == current || isImageZoomed) return null;
+    final boundary = _curlKey.currentContext?.findRenderObject();
+    if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return null;
+    if (_curl.isAnimating) _endCurl();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final ui.Image old;
+    try {
+      old = boundary.toImageSync(pixelRatio: dpr);
+    } catch (_) {
+      return null;
+    }
+    final forward = page > current;
+    final gen = ++_curlGen;
+    setState(() {
+      _flipCross = true;
+      _flipForward = forward;
+      _curlFront = old; // 舊頁
+      _curlUnder = null; // 新頁（拍到之前先整個蓋著舊頁）
+    });
+    _curl.value = 0;
+    _otherShown = null;
+    // 往後翻：放後一頁那個螢幕的紙翻到放前一頁的螢幕；往前翻相反
+    _pendingFlip = DualScreen.flipArgs(
+      otherIsSource: forward == reader.dualMainFirst,
+      duration: _flipDuration,
+    );
+    controller.jumpToPage(page);
+    if (_pendingFlip != null) _syncDualScreen(); // 換頁時沒送到的話補送
+    _pendingFlip = null;
+    final shown = _otherShown;
+    final done = Completer<void>();
+    Future<void> run() async {
+      try {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || gen != _curlGen) return;
+        final b = _curlKey.currentContext?.findRenderObject();
+        if (b is RenderRepaintBoundary && b.hasSize) {
+          final fresh = b.toImageSync(pixelRatio: dpr);
+          setState(() => _curlUnder = fresh);
+        }
+        // 等另一個螢幕收到新頁再一起開始
+        if (shown != null) {
+          await shown.timeout(const Duration(milliseconds: 800), onTimeout: () {});
+        }
+        await Future.delayed(const Duration(milliseconds: 40));
+        if (!mounted || gen != _curlGen) return;
+        await _curl
+            .animateTo(1, duration: _flipDuration, curve: Curves.easeInOut)
+            .orCancel;
+      } on TickerCanceled {
+        // 又翻了一頁：新的動畫接手
+      } finally {
+        if (mounted && gen == _curlGen) {
+          setState(() {
+            _flipCross = false;
+            _endCurl();
+          });
+        }
+        done.complete();
+      }
+    }
+
+    unawaited(run());
+    return done.future;
+  }
+
+  CurlDirection get _curlDirection => switch (reader.mode) {
+        ReaderMode.galleryRightToLeft => CurlDirection.right,
+        ReaderMode.galleryTopToBottom => CurlDirection.up,
+        _ => CurlDirection.left,
+      };
+
+  void _endCurl() {
+    _curl.stop();
+    final f = _curlFront, u = _curlUnder;
+    _curlFront = null;
+    _curlUnder = null;
+    if (f != null || u != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        f?.dispose();
+        u?.dispose();
+      });
+    }
+  }
+
+  /// 拍下目前畫面，換到 [page]，再讓舊的那頁像書頁一樣翻走（往回翻則是新的
+  /// 那頁翻回來蓋上）。拍不到畫面時回傳 null，照原本的方式滑過去。
+  Future<void>? _curlToPage(int page) {
+    final current = controller.page?.round() ?? reader.page;
+    if (page == current || isImageZoomed) return null;
+    final boundary = _curlKey.currentContext?.findRenderObject();
+    if (boundary is! RenderRepaintBoundary || !boundary.hasSize) return null;
+    if (_curl.isAnimating) _endCurl();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final ui.Image old;
+    try {
+      old = boundary.toImageSync(pixelRatio: dpr);
+    } catch (_) {
+      return null;
+    }
+    final forward = page > current;
+    final gen = ++_curlGen;
+    _curlDir = _curlDirection;
+    setState(() {
+      _flipCross = false;
+      if (forward) {
+        // 舊頁翻走，露出底下已經換好的新頁
+        _curlFront = old;
+        _curlUnder = null;
+      } else {
+        // 先整個蓋住（顯示舊頁），等新頁畫好拍下來再讓它翻回來
+        _curlFront = null;
+        _curlUnder = old;
+      }
+    });
+    _curl.value = forward ? 0 : 1;
+    controller.jumpToPage(page);
+    final done = Completer<void>();
+    Future<void> run() async {
+      try {
+        if (!forward) {
+          await WidgetsBinding.instance.endOfFrame;
+          if (!mounted) return;
+          final b = _curlKey.currentContext?.findRenderObject();
+          if (gen != _curlGen) return;
+          if (b is RenderRepaintBoundary && b.hasSize) {
+            final fresh = b.toImageSync(pixelRatio: dpr);
+            setState(() => _curlFront = fresh);
+          }
+          await _curl.animateTo(0, curve: Curves.easeInOutCubic).orCancel;
+        } else {
+          await _curl.animateTo(1, curve: Curves.easeInOutCubic).orCancel;
+        }
+      } on TickerCanceled {
+        // 又翻了一頁：新的動畫接手
+      } finally {
+        if (mounted && gen == _curlGen) setState(_endCurl);
+        done.complete();
+      }
+    }
+
+    unawaited(run());
+    return done.future;
+  }
+
+  Widget _buildCurlOverlay() {
+    if (_flipCross) {
+      final old = _curlFront, fresh = _curlUnder;
+      Widget image(ui.Image? i) => i == null
+          ? ColoredBox(color: reader.readerBackgroundColor)
+          : RawImage(image: i, fit: BoxFit.fill, filterQuality: FilterQuality.medium);
+      return Positioned.fill(
+        child: IgnorePointer(
+          child: HingeFlip(
+            progress: _curl,
+            // 轉軸在朝向另一個螢幕的那一邊
+            hinge: DualScreen.otherEdge(reader.dualTurns),
+            // 主畫面放後一頁時，往後翻是紙從這裡翻走；放前一頁時相反
+            source: _flipForward != reader.dualMainFirst,
+            oldChild: image(old),
+            newChild: fresh == null ? null : image(fresh),
+          ),
+        ),
+      );
+    }
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _curl,
+          builder: (context, _) => CustomPaint(
+            painter: PageCurlPainter(
+              front: _curlFront,
+              under: _curlUnder,
+              progress: _curl.value,
+              direction: _curlDir,
+              paper: Color.lerp(reader.readerBackgroundColor, Colors.white, 0.6)!,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Future<void> animateToPage(int page) {
     // Unmounted pager, e.g. while a chapter that failed to load shows its error.
     if (!controller.hasClients) return Future.value();
-    if ((page - controller.page!.round()).abs() > 1) {
-      controller.jumpToPage(page > controller.page! ? page - 1 : page + 1);
+    // 一次翻兩頁：書本翻頁動畫（雙屏攤開時紙從一個螢幕翻到另一個）
+    if (reader._twoPageTurn) {
+      if (_canFlip) {
+        final flip = _flipToPage(page);
+        if (flip != null) return flip;
+      }
+      if (_bookTurn) {
+        final curl = _curlToPage(page);
+        if (curl != null) return curl;
+      }
+      // 沒辦法翻頁動畫時（例如放大中）直接換頁
+      controller.jumpToPage(page);
+      return Future.value();
+    }
+    // 一次翻一頁：原本的滑動動畫
+    final current = controller.page?.round() ?? reader.page;
+    if ((page - current).abs() > 1) {
+      controller.jumpToPage(page > current ? page - 1 : page + 1);
     }
     return controller.animateToPage(
       page,

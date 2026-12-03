@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:venera/components/page_curl.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/log.dart';
@@ -35,8 +37,9 @@ class DualScreen {
   /// 每次要求顯示時遞增；較舊的載入完成時若已被取代就丟掉。
   static int _request = 0;
 
-  /// 另一個螢幕上的觸控：[kind] 是 'tap' 或 'swipe'；swipe 時 [dx]/[dy] 是滑動速度
-  /// （已換算成和使用者看到的畫面同方向）。閱讀頁開著時才會設定。
+  /// 另一個螢幕上的觸控：[kind] 是 'tap' 或 'swipe'；tap 時 [dx]/[dy] 是點的位置
+  /// （0..1）；swipe 時是滑動速度（已換算成和使用者看到的畫面同方向）。
+  /// 閱讀頁開著時才會設定。
   static void Function(String kind, double dx, double dy)? onGesture;
 
   /// 類比搖桿（-1..1，裝置平常拿法的方向；x 向右、y 向下為正）。
@@ -98,13 +101,15 @@ class DualScreen {
     int index,
     Uint8List pixels,
     int width,
-    int height,
-  ) async {
+    int height, {
+    int? sub,
+  }) async {
     if (!_open || _shownKey != 'shelf') return;
     await _send({
       'shelfCover': {
         'tab': tab,
         'index': index,
+        if (sub != null) 'sub': sub,
         'pixels': pixels,
         'width': width,
         'height': height,
@@ -119,11 +124,18 @@ class DualScreen {
   static int otherWidth = 0;
   static int otherHeight = 0;
 
+  /// 上面三個值變了就加一（系統自動旋轉的通知可能比畫面大小變化晚到）。
+  static final geometryVersion = ValueNotifier<int>(0);
+
   static void _applyGeometry(Map<String, dynamic>? g) {
     if (g == null) return;
+    final old = (displayTurns, otherWidth, otherHeight);
     displayTurns = (g['displayTurns'] as int?) ?? displayTurns;
     otherWidth = (g['otherWidth'] as int?) ?? otherWidth;
     otherHeight = (g['otherHeight'] as int?) ?? otherHeight;
+    if (old != (displayTurns, otherWidth, otherHeight)) {
+      geometryVersion.value++;
+    }
   }
 
   /// 閱讀頁在 App 內的旋轉，另一個螢幕跟著轉。
@@ -217,12 +229,16 @@ class DualScreen {
     ImageProvider provider, {
     required int background,
     Rect? Function(Size imageSize)? span,
+    Map<String, Object?>? flip,
   }) async {
     if (!_open || _shownKey == key) return;
     _shownKey = key;
     epoch++;
     final request = ++_request;
-    unawaited(_send({'loading': true, 'background': background}));
+    // 翻頁動畫時舊的那頁要留著翻走，不顯示載入中
+    if (flip == null) {
+      unawaited(_send({'loading': true, 'background': background}));
+    }
     try {
       final (pixels, width, height) = await decodeImage(provider);
       if (request != _request) return;
@@ -234,6 +250,7 @@ class DualScreen {
         'width': width,
         'height': height,
         'background': background,
+        if (flip != null) 'flip': flip,
         if (spanRect != null)
           'span': [
             spanRect.left,
@@ -251,6 +268,67 @@ class DualScreen {
       Log.error('DualScreen', 'Failed to load image: $e');
     }
   }
+
+  /// 在另一個螢幕顯示主程式自己畫好的一張圖（RGBA 像素，例如小說的一頁）。
+  /// [key] 相同時不會重送。
+  static Future<void> showPixels(
+    String key,
+    Uint8List pixels,
+    int width,
+    int height, {
+    required int background,
+    Map<String, Object?>? flip,
+  }) async {
+    if (!_open || _shownKey == key) return;
+    _shownKey = key;
+    epoch++;
+    _request++;
+    await _send({
+      'pixels': pixels,
+      'width': width,
+      'height': height,
+      'background': background,
+      if (flip != null) 'flip': flip,
+    });
+  }
+
+  /// 能不能做跨兩屏的翻頁動畫：主畫面在上屏。另一個螢幕那邊轉軸固定在它的
+  /// 上緣；主畫面這邊的轉軸用 [otherEdge]（已算進系統自動旋轉），所以掌機
+  /// 直拿、上屏被系統轉成直向時也能跨屏翻。
+  static bool get canHingeFlip => available && _open && mainIsTop;
+
+  /// 另一個螢幕在主畫面內容的哪一邊。內容被使用者轉了 [userTurns] 次
+  /// （RotatedBox 順時針），系統也可能轉了 [displayTurns] 次。
+  static HingeEdge otherEdge(int userTurns) =>
+      (mainIsTop ? HingeEdge.bottom : HingeEdge.top)
+          .inContent((displayTurns + userTurns) % 4);
+
+  /// 兩個螢幕當成一本書攤開：主畫面放的是不是前面那一頁。
+  /// - 兩屏左右並排：由左到右讀時左邊的螢幕放前一頁，由右到左讀時右邊的放前一頁。
+  /// - 兩屏上下疊：上面的螢幕放前一頁。
+  static bool mainShowsEarlier(int userTurns, {required bool rtl}) =>
+      switch (otherEdge(userTurns)) {
+        HingeEdge.right => !rtl,
+        HingeEdge.left => rtl,
+        HingeEdge.bottom => true,
+        HingeEdge.top => false,
+      };
+
+  /// 跨屏翻頁的參數：[otherIsSource] 為 true 時紙從另一個螢幕翻到主畫面，
+  /// false 時從主畫面翻到另一個螢幕。[duration] 是整個翻頁的時間。
+  static Map<String, Object?> flipArgs({
+    required bool otherIsSource,
+    required Duration duration,
+  }) =>
+      {
+        'source': otherIsSource,
+        'hinge': 'top',
+        'duration': duration.inMilliseconds,
+      };
+
+  /// 另一個螢幕顯示一行訊息（例如「翻譯中」）。
+  static Future<void> showMessage(String message, {required int background}) =>
+      clear(message: message, background: background);
 
   /// 用主程式的圖片載入（含快取、重試、備用格式）解碼，回傳 RGBA 像素和寬高。
   static Future<(Uint8List, int, int)> decodeImage(
@@ -436,8 +514,66 @@ class DualScreenSecondaryApp extends StatefulWidget {
   State<DualScreenSecondaryApp> createState() => _DualScreenSecondaryAppState();
 }
 
-class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
+class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
+    with TickerProviderStateMixin {
+  /// 跨屏翻頁：進行中的動畫、被翻走（或被蓋住）的舊頁、紙是不是從這裡翻走。
+  AnimationController? _flip;
+  CurvedAnimation? _flipCurve;
+  ui.Image? _flipOld;
+  bool _flipSource = true;
+
+  void _endFlip() {
+    final c = _flip, old = _flipOld;
+    _flip = null;
+    _flipOld = null;
+    _flipCurve?.dispose();
+    _flipCurve = null;
+    c?.dispose();
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+  }
+
+  void _startFlip(Map flip, ui.Image? old) {
+    _endFlip();
+    if (old == null) return;
+    final ms = (flip['duration'] as num?)?.toInt() ?? 640;
+    final c = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: ms.clamp(100, 3000)),
+    );
+    _flip = c;
+    _flipCurve = CurvedAnimation(parent: c, curve: Curves.easeInOut);
+    _flipOld = old;
+    _flipSource = flip['source'] == true;
+    c.forward().whenComplete(() {
+      if (!mounted || !identical(_flip, c)) return;
+      setState(_endFlip);
+    });
+  }
+
   static const _channel = MethodChannel('venera/dual_screen_secondary');
+
+  /// 小說分頁：展開中的套書（用 id 記，書架重新整理、順序變了也找得到）。
+  String? _openSeriesId;
+
+  /// 展開／收合套書的動畫；值 0 是書架、1 是套書裡的每一本。
+  late final AnimationController _expand = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+    reverseDuration: const Duration(milliseconds: 420),
+  );
+
+  /// 被點的套書封面原本在書架上的位置（動畫的起點）。
+  Rect? _expandFrom;
+  final _shelfStackKey = GlobalKey();
+
+  @override
+  void dispose() {
+    _endFlip();
+    _expand.dispose();
+    super.dispose();
+  }
 
   ui.Image? _image;
   String? _message;
@@ -560,8 +696,18 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
         View.of(context).devicePixelRatio;
     // 主畫面邏輯像素 = 這裡的邏輯像素 × dpr ÷ _scrollScale
     double toMain(double v) => v * dpr / _scrollScale;
+    final size = MediaQuery.sizeOf(context);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      onTapUp: (d) {
+        final box = context.findRenderObject();
+        final s = box is RenderBox && box.hasSize ? box.size : size;
+        _sendGesture(
+          'tap',
+          d.localPosition.dx / math.max(1, s.width),
+          d.localPosition.dy / math.max(1, s.height),
+        );
+      },
       // 單指：捲動（放大時也能左右移動）；雙指：縮放，主畫面跟著一起
       onScaleStart: (_) => _lastPinch = 1.0,
       onScaleUpdate: (d) {
@@ -577,7 +723,9 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
       onScaleEnd: (d) {
         if (d.pointerCount > 0) return; // 還有手指在螢幕上
         final v = d.velocity.pixelsPerSecond;
-        if (v.dy.abs() > 300) _sendGesture('fling', 0, -toMain(v.dy));
+        if (v.dy.abs() > 300 || v.dx.abs() > 300) {
+          _sendGesture('fling', -toMain(v.dx), -toMain(v.dy));
+        }
       },
       child: ClipRect(
         child: Stack(
@@ -608,10 +756,27 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
       for (final tab in old) {
         for (final item in tab.items) {
           item.cover?.dispose();
+          for (final b in item.books ?? const <_ShelfItem>[]) {
+            b.cover?.dispose();
+          }
         }
       }
     });
   }
+
+  _ShelfItem _parseItem(Map it) => _ShelfItem(
+        it['title']?.toString() ?? '',
+        it['subtitle']?.toString() ?? '',
+        hidden: it['hidden'] == true,
+        id: it['id']?.toString(),
+        progress: (it['progress'] as num?)?.toDouble(),
+        books: it['books'] is List
+            ? [
+                for (final b in (it['books'] as List).whereType<Map>())
+                  _parseItem(b),
+              ]
+            : null,
+      );
 
   Future<void> _handleShelf(Map<String, Object?> args) async {
     final tabs = args['shelf'];
@@ -622,18 +787,22 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
             t['title']?.toString() ?? '',
             [
               for (final it in (t['items'] as List? ?? const []).whereType<Map>())
-                _ShelfItem(
-                  it['title']?.toString() ?? '',
-                  it['subtitle']?.toString() ?? '',
-                  hidden: it['hidden'] == true,
-                ),
+                _parseItem(it),
             ],
             folders: t['folders'] is List
                 ? [for (final f in t['folders'] as List) f.toString()]
                 : null,
             folder: t['folder']?.toString(),
+            novel: t['kind'] == 'novel',
+            empty: t['empty']?.toString(),
           ),
       ];
+      // 展開中的套書已經不在了（刪掉了）就收回書架
+      if (_openSeriesId != null &&
+          !next.any((t) => t.novel && t.items.any((i) => i.id == _openSeriesId))) {
+        _openSeriesId = null;
+        _expand.value = 0;
+      }
       _version++; // 還在解碼的閱讀頁圖片作廢
       setState(() {
         _disposeShelf();
@@ -645,6 +814,8 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
         _span = null;
       });
       _setImage(null, null);
+      // 套書還開著：重新要這套每一本的封面
+      _requestSeriesCovers();
       return;
     }
     final cover = args['shelfCover'];
@@ -656,14 +827,24 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
         cover['height'] as int,
       );
       final tab = cover['tab'] as int, index = cover['index'] as int;
+      final sub = cover['sub'] as int?;
       if (!mounted || !identical(shelf, _shelf) ||
           tab >= shelf.length || index >= shelf[tab].items.length) {
         image.dispose();
         return;
       }
+      var target = shelf[tab].items[index];
+      if (sub != null) {
+        final books = target.books;
+        if (books == null || sub >= books.length) {
+          image.dispose();
+          return;
+        }
+        target = books[sub];
+      }
       setState(() {
-        shelf[tab].items[index].cover?.dispose();
-        shelf[tab].items[index].cover = image;
+        target.cover?.dispose();
+        target.cover = image;
       });
     }
   }
@@ -695,6 +876,8 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
       }
       if (call.method != 'show') return;
       final args = (call.arguments as Map).cast<String, Object?>();
+      // 換成別的畫面：還在翻的頁直接翻完
+      if (_flip != null && args['flip'] is! Map) setState(_endFlip);
       if (args.containsKey('scroll') || args.containsKey('scrollImage')) {
         final bg = args['background'];
         if (bg is int) _background = Color(bg);
@@ -732,6 +915,15 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
           return;
         }
         final span = args['span'];
+        final flip = args['flip'];
+        if (flip is Map && span == null && _span == null && _image != null) {
+          // 舊的那頁留著讓它翻走；新的一頁先放好在底下
+          final old = _image;
+          _image = null;
+          _startFlip(flip, old);
+        } else if (_flip != null) {
+          setState(_endFlip);
+        }
         _span = span is List && span.length == 4
             ? Rect.fromLTWH(
                 (span[0] as num).toDouble(),
@@ -867,17 +1059,20 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
         ),
       );
     }
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: ColoredBox(
-        color: _background,
-        child: SizedBox.expand(
-          child: RotatedBox(
-            quarterTurns: _quarterTurns,
-            // 放在 RotatedBox 裡面：滑動方向就是使用者看到的方向
-            child: GestureDetector(
+    final page = ColoredBox(
+      color: _background,
+      child: SizedBox.expand(
+        child: RotatedBox(
+          quarterTurns: _quarterTurns,
+          // 放在 RotatedBox 裡面：滑動方向就是使用者看到的方向
+            child: LayoutBuilder(builder: (context, c) => GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => _sendGesture('tap', 0, 0),
+              // 點的位置（0..1，使用者看到的方向）：和主畫面用同一套點擊區域
+              onTapUp: (d) => _sendGesture(
+                'tap',
+                d.localPosition.dx / math.max(1, c.maxWidth),
+                d.localPosition.dy / math.max(1, c.maxHeight),
+              ),
               onPanEnd: (details) {
                 final v = details.velocity.pixelsPerSecond;
                 if (v.distance < 300) return;
@@ -897,16 +1092,44 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp> {
                     ),
                 ],
               ),
-            ),
-          ),
+            )),
         ),
       ),
+    );
+    final flip = _flip, old = _flipOld;
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: flip == null || old == null
+          ? page
+          : HingeFlip(
+              progress: _flipCurve ?? flip,
+              // 這個螢幕是下屏：轉軸在畫面上緣（系統座標，不受內容旋轉影響）
+              hinge: HingeEdge.top,
+              source: _flipSource,
+              oldChild: ColoredBox(
+                color: _background,
+                child: SizedBox.expand(
+                  child: RotatedBox(
+                    quarterTurns: _quarterTurns,
+                    child: RawImage(
+                      image: old,
+                      fit: BoxFit.contain,
+                      width: double.infinity,
+                      height: double.infinity,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+                ),
+              ),
+              newChild: page,
+            ),
     );
   }
 }
 
 class _ShelfTab {
-  _ShelfTab(this.title, this.items, {this.folders, this.folder});
+  _ShelfTab(this.title, this.items,
+      {this.folders, this.folder, this.novel = false, this.empty});
 
   final String title;
   final List<_ShelfItem> items;
@@ -914,10 +1137,17 @@ class _ShelfTab {
   /// 收藏分頁才有：所有收藏資料夾，和目前選的那個（null 是全部）。
   final List<String>? folders;
   final String? folder;
+
+  /// 小說分頁：點套書展開第二層；不能拖曳、沒有隱藏選單。
+  final bool novel;
+
+  /// 沒有東西時顯示的文字。
+  final String? empty;
 }
 
 class _ShelfItem {
-  _ShelfItem(this.title, this.subtitle, {this.hidden = false});
+  _ShelfItem(this.title, this.subtitle,
+      {this.hidden = false, this.id, this.books, this.progress});
 
   final String title;
   final String subtitle;
@@ -925,6 +1155,15 @@ class _ShelfItem {
   /// 最近閱讀裡被隱藏的（連點 8 下才會顯示出來）。
   final bool hidden;
   ui.Image? cover;
+
+  /// 小說：套書的 id。
+  final String? id;
+
+  /// 小說：套書裡的每一本（只有一本的套書是 null，點了直接打開）。
+  final List<_ShelfItem>? books;
+
+  /// 小說：閱讀進度 0..1。
+  final double? progress;
 }
 
 extension on _DualScreenSecondaryAppState {
@@ -976,6 +1215,27 @@ extension on _DualScreenSecondaryAppState {
 
   void _onTabTap(int t) {
     final now = DateTime.now();
+    final shelf = _shelf;
+    final novel = shelf != null && t < shelf.length && shelf[t].novel;
+    if (novel || (shelf != null && _shelfTab < shelf.length && shelf[_shelfTab].novel)) {
+      // 小說分頁：再點一次收回書架；切走時也收回
+      if (_openSeriesId != null) {
+        if (t == _shelfTab) {
+          _collapseSeries();
+          return;
+        }
+        _openSeriesId = null;
+        _expand.value = 0;
+      }
+      if (t != _shelfTab) {
+        setState(() {
+          _shelfTab = t;
+          _dragFrom = _dragIndex = null;
+          _menuIndex = null;
+        });
+      }
+      return;
+    }
     if (t == _shelfTab) {
       // 在同一個分頁（最近閱讀或收藏）連點 8 下：顯示這個分頁隱藏的漫畫
       _tabTaps = now.difference(_lastTabTap) < const Duration(milliseconds: 700)
@@ -1094,6 +1354,339 @@ extension on _DualScreenSecondaryAppState {
     );
   }
 
+  // ---------- 小說分頁：套書兩層 ----------
+
+  static const _headerRect = Rect.fromLTWH(14, 6, 60, 86);
+
+  int get _novelTabIndex => _shelf?.indexWhere((t) => t.novel) ?? -1;
+
+  void _requestSeriesCovers() {
+    final id = _openSeriesId;
+    final t = _novelTabIndex;
+    if (id == null || t < 0) return;
+    final i = _shelf![t].items.indexWhere((e) => e.id == id);
+    if (i >= 0) _sendGesture('shelfExpand', t.toDouble(), i.toDouble());
+  }
+
+  void _openNovelItem(_ShelfTab tab, int i) {
+    final item = tab.items[i];
+    if (item.books == null || item.id == null) {
+      _sendGesture('shelfOpen', _shelfTab.toDouble(), i.toDouble());
+      return;
+    }
+    // 封面在書架上的位置：動畫從這裡飛到套書頁的左上角
+    Rect? from;
+    final coverBox = GlobalObjectKey('novelcover:$i').currentContext?.findRenderObject();
+    final stackBox = _shelfStackKey.currentContext?.findRenderObject();
+    if (coverBox is RenderBox && stackBox is RenderBox && coverBox.attached) {
+      from = coverBox.localToGlobal(Offset.zero, ancestor: stackBox) & coverBox.size;
+    }
+    setState(() {
+      _expandFrom = from;
+      _openSeriesId = item.id;
+    });
+    _expand.forward(from: 0);
+    _sendGesture('shelfExpand', _shelfTab.toDouble(), i.toDouble());
+  }
+
+  void _collapseSeries() {
+    // 收回時封面飛回原本的位置
+    final t = _novelTabIndex;
+    if (t >= 0 && _openSeriesId != null) {
+      final i = _shelf![t].items.indexWhere((e) => e.id == _openSeriesId);
+      final coverBox = GlobalObjectKey('novelcover:$i').currentContext?.findRenderObject();
+      final stackBox = _shelfStackKey.currentContext?.findRenderObject();
+      if (coverBox is RenderBox && stackBox is RenderBox && coverBox.attached) {
+        _expandFrom = coverBox.localToGlobal(Offset.zero, ancestor: stackBox) & coverBox.size;
+      }
+    }
+    _expand.reverse().whenCompleteOrCancel(() {
+      if (mounted && _expand.value == 0) setState(() => _openSeriesId = null);
+    });
+  }
+
+  Widget _coverBox(_ShelfItem item, {double radius = 6}) {
+    const subColor = Color(0xFF9E97AD);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: ColoredBox(
+        color: const Color(0xFF2A2433),
+        child: item.cover == null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Text(
+                    item.title,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: subColor, fontSize: 11),
+                  ),
+                ),
+              )
+            : RawImage(
+                image: item.cover,
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+                filterQuality: FilterQuality.medium,
+              ),
+      ),
+    );
+  }
+
+  Widget _novelTile(_ShelfItem item, VoidCallback onTap, {Key? coverKey}) {
+    const textColor = Color(0xFFEDE7F6);
+    const subColor = Color(0xFF9E97AD);
+    const accent = Color(0xFFFF7A59);
+    final stacked = item.books != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (stacked) ...[
+                  Positioned.fill(
+                    child: Transform.translate(
+                      offset: const Offset(6, -5),
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Color(0xFF3A3342),
+                          borderRadius: BorderRadius.all(Radius.circular(6)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: Transform.translate(
+                      offset: const Offset(3, -2.5),
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Color(0xFF4A4254),
+                          borderRadius: BorderRadius.all(Radius.circular(6)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                Positioned.fill(
+                  child: KeyedSubtree(key: coverKey, child: _coverBox(item)),
+                ),
+                if ((item.progress ?? 0) > 0)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 3,
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(6)),
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: item.progress!.clamp(0.0, 1.0),
+                        child: const ColoredBox(color: accent),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: textColor, fontSize: 12, height: 1.2),
+          ),
+          if (item.subtitle.isNotEmpty)
+            Text(
+              item.subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: subColor, fontSize: 10.5),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNovel(_ShelfTab tab) {
+    const subColor = Color(0xFF9E97AD);
+    final items = tab.items;
+    if (items.isEmpty) {
+      return Center(
+        child: Text(tab.empty ?? '還沒有小說',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: subColor, fontSize: 15)),
+      );
+    }
+    final openIndex =
+        _openSeriesId == null ? -1 : items.indexWhere((e) => e.id == _openSeriesId);
+    const delegate = SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: _maxExtent,
+      mainAxisSpacing: _spacing + 6,
+      crossAxisSpacing: _spacing,
+      childAspectRatio: 0.52,
+    );
+    return Stack(
+      key: _shelfStackKey,
+      fit: StackFit.expand,
+      children: [
+        // 第一層：套書
+        AnimatedBuilder(
+          animation: _expand,
+          builder: (context, child) {
+            final t = Curves.easeOut.transform(_expand.value.clamp(0.0, 1.0));
+            return IgnorePointer(
+              ignoring: openIndex >= 0,
+              child: Opacity(
+                opacity: 1 - t,
+                child: Transform.scale(scale: 1 - 0.05 * t, child: child),
+              ),
+            );
+          },
+          child: GridView.builder(
+            padding: _pad,
+            gridDelegate: delegate,
+            itemCount: items.length,
+            itemBuilder: (context, i) => _novelTile(
+              items[i],
+              () => _openNovelItem(tab, i),
+              coverKey: GlobalObjectKey('novelcover:$i'),
+            ),
+          ),
+        ),
+        if (openIndex >= 0)
+          AnimatedBuilder(
+            animation: _expand,
+            builder: (context, _) => _buildSeries(items[openIndex], openIndex, delegate),
+          ),
+      ],
+    );
+  }
+
+  /// 第二層：封面從書架上的位置飛到左上角，標題滑進來，每一本由下往上浮出。
+  Widget _buildSeries(_ShelfItem series, int index, SliverGridDelegate delegate) {
+    const textColor = Color(0xFFEDE7F6);
+    const subColor = Color(0xFF9E97AD);
+    const accent = Color(0xFFFF7A59);
+    final v = _expand.value;
+    final reversing = _expand.status == AnimationStatus.reverse;
+    final move = (reversing ? Curves.easeInCubic : Curves.easeInOutCubic)
+        .transform((v / 0.55).clamp(0.0, 1.0));
+    final from = _expandFrom ?? _headerRect;
+    final rect = Rect.lerp(from, _headerRect, move)!;
+    final header = Curves.easeOutCubic.transform(((v - 0.3) / 0.5).clamp(0.0, 1.0));
+    final books = series.books ?? const <_ShelfItem>[];
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 標題和返回
+        Positioned(
+          left: _headerRect.right + 14,
+          top: _headerRect.top,
+          right: 12,
+          height: _headerRect.height,
+          child: Opacity(
+            opacity: header,
+            child: Transform.translate(
+              offset: Offset(18 * (1 - header), 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    series.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: textColor, fontSize: 15, fontWeight: FontWeight.w700, height: 1.25),
+                  ),
+                  const SizedBox(height: 2),
+                  Text('${books.length} 本',
+                      style: const TextStyle(color: subColor, fontSize: 12)),
+                  const SizedBox(height: 6),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _collapseSeries,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: accent, width: 1.5),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Text('‹ 回到書架',
+                          style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        // 每一本
+        Positioned(
+          left: 0,
+          right: 0,
+          top: _headerRect.bottom + 8,
+          bottom: 0,
+          child: IgnorePointer(
+            ignoring: v < 0.5,
+            child: GridView.builder(
+              padding: _pad,
+              gridDelegate: delegate,
+              itemCount: books.length,
+              itemBuilder: (context, i) {
+                final delay = 0.4 + math.min(i, 10) * 0.035;
+                final t = Curves.easeOutBack
+                    .transform(((v - delay) / 0.3).clamp(0.0, 1.0));
+                final o = ((v - delay) / 0.3).clamp(0.0, 1.0);
+                return Opacity(
+                  opacity: o,
+                  child: Transform.translate(
+                    offset: Offset(0, 28 * (1 - t)),
+                    child: Transform.scale(
+                      scale: 0.9 + 0.1 * t,
+                      child: _novelTile(
+                        books[i],
+                        () => _sendGesture('shelfOpen', _shelfTab.toDouble(),
+                            index.toDouble(), {'sub': i}),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        // 飛行中的套書封面
+        Positioned.fromRect(
+          rect: rect,
+          child: GestureDetector(
+            onTap: _collapseSeries,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0x66000000),
+                    blurRadius: 6 + 10 * math.sin(move * math.pi),
+                    offset: Offset(0, 2 + 6 * math.sin(move * math.pi)),
+                  ),
+                ],
+              ),
+              child: _coverBox(series),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   void _endDrag() {
     final from = _dragFrom, to = _dragIndex;
     setState(() => _dragFrom = _dragIndex = null);
@@ -1181,7 +1774,9 @@ extension on _DualScreenSecondaryAppState {
             ),
           ),
         Expanded(
-          child: items.isEmpty
+          child: tab != null && tab.novel
+              ? _buildNovel(tab)
+              : items.isEmpty
               ? Center(
                   child: Text(
                     _shelfTab == 0 ? '還沒有閱讀紀錄' : '還沒有收藏',

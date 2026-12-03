@@ -29,6 +29,9 @@ import 'package:venera/pages/guide_page.dart';
 import 'package:venera/pages/history_page.dart';
 import 'package:venera/pages/read_later_page.dart';
 import 'package:venera/pages/image_favorites_page/image_favorites_page.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_models.dart';
+import 'package:venera/pages/novel/novel_shelf_page.dart';
 import 'package:venera/pages/reading_statistics_page.dart';
 import 'package:venera/pages/search_page.dart';
 import 'package:venera/pages/translated_comics_page.dart';
@@ -1081,6 +1084,24 @@ class _LocalState extends State<_Local> {
   List<LocalComic> local = const [];
   late int count;
 
+  /// 匯入的小說（第一層：套書，或只有一本的那本），接在漫畫後面。
+  List<NovelSeries> novels = const [];
+
+  void _loadNovels() {
+    if (!mounted) return;
+    setState(() {
+      novels = NovelManager().allSeries().take(_previewCount).toList();
+    });
+  }
+
+  void _openNovelSeries(NovelSeries s) {
+    if (s.isSingle) {
+      openNovel(context, s.books.first);
+    } else {
+      context.to(() => NovelSeriesPage(seriesId: s.id));
+    }
+  }
+
   /// Local reading records when a "last read" preview was built.
   String? _readOrder;
 
@@ -1172,11 +1193,14 @@ class _LocalState extends State<_Local> {
     unawaited(_checkImages());
     LocalManager().addListener(onLocalComicsChange);
     HistoryManager().addListener(_onHistoryChange);
+    NovelManager().addListener(_loadNovels);
+    NovelManager().ensureInit().then((_) => _loadNovels());
     super.initState();
   }
 
   @override
   void dispose() {
+    NovelManager().removeListener(_loadNovels);
     LocalManager().removeListener(onLocalComicsChange);
     HistoryManager().removeListener(_onHistoryChange);
     super.dispose();
@@ -1201,7 +1225,10 @@ class _LocalState extends State<_Local> {
                   children: [
                     _homeSectionIcon(context, Icons.folder_copy_outlined),
                     const SizedBox(width: 12),
-                    _HomeSectionTitle(title: 'Local'.tl, count: count),
+                    _HomeSectionTitle(
+                      title: 'Local'.tl,
+                      count: count + NovelManager().bookCount,
+                    ),
                     _LocalImportButton(onPressed: import),
                     if (_hasImages)
                       _LocalExportButton(
@@ -1213,13 +1240,28 @@ class _LocalState extends State<_Local> {
                   ],
                 ),
               ).paddingHorizontal(16),
-              if (local.isNotEmpty)
+              if (local.isNotEmpty || novels.isNotEmpty)
                 SizedBox(
                   height: tileSize.height + 4,
                   child: ListView.builder(
                     scrollDirection: Axis.horizontal,
-                    itemCount: local.length,
+                    itemCount: local.length + novels.length,
                     itemBuilder: (context, index) {
+                      if (index >= local.length) {
+                        final s = novels[index - local.length];
+                        return SizedBox(
+                          width: tileSize.width,
+                          height: tileSize.height,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _openNovelSeries(s),
+                            child: NovelCover(
+                              path: NovelManager().seriesCoverPath(s),
+                              title: s.title,
+                            ),
+                          ),
+                        ).paddingHorizontal(8).paddingVertical(2);
+                      }
                       final heroID =
                           'home:local:${local[index].comicType.value}:${local[index].id}';
                       return SimpleComicTile(
@@ -1528,6 +1570,11 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
         3 => await importer.localDownloads(),
         int() => true,
       };
+    } catch (e, s) {
+      // 例外不能吞掉，不然畫面只會停在讀取中、看起來沒反應。
+      Log.error("Import Comic", e.toString(), s);
+      App.rootContext.showMessage(message: e.toString());
+      result = false;
     } finally {
       BackgroundKeepAlive.instance.remove(BackgroundKeepAlive.tagComicImport);
     }
@@ -1548,6 +1595,31 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
     }
     if (r.kind == 'cbz') {
       return importer.multipleCbzFromDir(r.dir);
+    }
+    if (r.kind == 'novel') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => ContentDialog(
+          title: '這是小說資料夾',
+          content: const Text(
+            '這個資料夾裡是 EPUB／TXT 小說，不是漫畫。\n'
+            '要匯入到「本機 → 小說」書架嗎？（每個子資料夾是一套書）',
+          ).paddingHorizontal(16),
+          actions: [
+            Button.text(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text("Cancel".tl),
+            ),
+            Button.filled(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('匯入小說'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return false;
+      final n = await importNovels(App.rootContext, dir: r.dir);
+      return n != null;
     }
     bool asMulti = r.guessMulti;
     final confirmed = await showDialog<bool>(

@@ -261,6 +261,14 @@ class _ReaderGestureDetectorState
     });
   }
 
+  /// 另一個螢幕上點了一下（[fx]/[fy] 是 0..1 的位置）：和主畫面點同一個位置
+  /// 一樣處理，中間開關選單、兩邊照點擊區域翻頁。
+  void onOtherScreenTap(double fx, double fy) {
+    if (!mounted) return;
+    final size = context.size ?? reader.size;
+    onTap(Offset(fx * size.width, fy * size.height));
+  }
+
   void onTap(Offset location) {
     if (reader._imageViewController!.handleOnTap(location)) {
       return;

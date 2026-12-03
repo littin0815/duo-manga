@@ -557,6 +557,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 title: "Page animation".tl,
                 settingKey: "enablePageAnimation",
                 onChanged: () {
+                  setState(() {});
                   widget.onChanged?.call("enablePageAnimation");
                 },
                 comicId: isEnabledSpecificSettings ? widget.comicId : null,

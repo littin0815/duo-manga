@@ -83,9 +83,17 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
         return if (rotated) h to w else w to h
     }
 
+    /** 螢幕被系統（自動旋轉）轉離平常拿法幾個 90°。 */
+    private fun ownTurns(d: Display) = (((d.rotation - base(d)) % 4) + 4) % 4
+
     private fun geometry(): Map<String, Any> {
         val other = presentation?.display ?: otherDisplay()
-        val (ow, oh) = other?.let { sizeOf(it) } ?: (0 to 0)
+        // 另一個螢幕被自動旋轉轉過去時，內容會轉回來（見 quarterTurns），
+        // 所以回報它平常拿法下的大小
+        val (ow, oh) = other?.let {
+            val (w, h) = sizeOf(it)
+            if (ownTurns(it) % 2 == 1) h to w else w to h
+        } ?: (0 to 0)
         return mapOf("displayTurns" to displayTurns(), "otherWidth" to ow, "otherHeight" to oh)
     }
 
@@ -120,6 +128,8 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
     private fun quarterTurns(): Int {
         val main = currentDisplay() ?: return 0
         val other = presentation?.display ?: otherDisplay() ?: return 0
+        // 另一個螢幕自己被自動旋轉轉了多少，內容就轉回來多少（扣掉；實機確認過，
+        // 用加的會上下左右顛倒）
         val turns = (main.rotation - base(main)) - (other.rotation - base(other)) + userTurns
         return ((turns % 4) + 4) % 4
     }

@@ -91,7 +91,10 @@ android {
 
     defaultConfig {
         // 雙屏漫畫：VeneraX 的雙屏修改版，用自己的 applicationId，和官方 VeneraX 分開。
-        applicationId = "com.cyt.duo_manga"
+        // 設環境變數 DUO_DEMO=1 建置時，改成獨立的演示版：可和正式版並存，資料從零開始。
+        def isDemo = System.getenv("DUO_DEMO") == "1"
+        applicationId = isDemo ? "com.cyt.duo_manga.demo" : "com.cyt.duo_manga"
+        manifestPlaceholders += [appLabel: isDemo ? "雙屏漫畫 演示" : "雙屏漫畫"]
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
         minSdk = flutter.minSdkVersion

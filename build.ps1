@@ -5,8 +5,10 @@
 # 專案放在含中文、又會被 OneDrive 同步的資料夾：Gradle 在中文路徑下會出錯，
 # build\ 也有好幾 GB，不該被同步。所以先把原始碼鏡像到 %LOCALAPPDATA%\VeneraDuoBuild\src
 # 再編譯，最後只把 APK 複製回來。
-param([switch]$Debug)
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Demo      （演示版：另一個 applicationId，可與正式版並存、資料從零開始）
+param([switch]$Debug, [switch]$Demo)
 $ErrorActionPreference = 'Stop'
+$env:DUO_DEMO = if ($Demo) { '1' } else { '' }
 
 $tools = if ($env:DUO_DEVTOOLS) { $env:DUO_DEVTOOLS } else { "$env:LOCALAPPDATA\devtools" }
 $work = if ($env:DUO_BUILD_DIR) { $env:DUO_BUILD_DIR } else { "$env:LOCALAPPDATA\VeneraDuoBuild" }
@@ -33,10 +35,10 @@ if (Test-Path "$rhttp\28.0.13004108-api24\arm64-v8a\librhttp.so") { $env:VENERAX
 
 # 鏡像原始碼（不含 build 產物）；/MIR 會刪掉目的地多出來的檔案，所以 build 等資料夾要排除
 New-Item -ItemType Directory -Force $src | Out-Null
-robocopy $PSScriptRoot $src /MIR /NFL /NDL /NJH /NJS /NP `
+robocopy $PSScriptRoot $src /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1 `
   /XD "$PSScriptRoot\build" "$PSScriptRoot\.dart_tool" "$PSScriptRoot\dist" "$PSScriptRoot\.git" `
       "$PSScriptRoot\android\.gradle" "$PSScriptRoot\android\app\.cxx" `
-      build .dart_tool .gradle dist .git .cxx | Out-Null
+      build .dart_tool .gradle dist .git .cxx ephemeral | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy 失敗（$LASTEXITCODE）" }
 [IO.File]::WriteAllText("$src\android\local.properties",
   "sdk.dir=$($sdk -replace '\\','\\')`nflutter.sdk=$("$tools\flutter" -replace '\\','\\')`n")
@@ -60,6 +62,6 @@ $apk = Get-ChildItem $outDir -Filter *.apk | Where-Object { $_.Name -match ($(if
 if (-not $apk) { throw "找不到輸出的 APK（$outDir）" }
 # 檔名要以 -arm64-v8a.apk 結尾：App 內的檢查更新靠這個在 Release 裡找到對應的 APK
 $ver = ([regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\pubspec.yaml"), '(?m)^version:\s*([0-9.]+)')).Groups[1].Value
-$name = if ($Debug) { "DuoManga-$ver-debug.apk" } else { "DuoManga-$ver-arm64-v8a.apk" }
+$name = if ($Debug) { "DuoManga-$ver-debug.apk" } elseif ($Demo) { "DuoManga-$ver-demo.apk" } else { "DuoManga-$ver-arm64-v8a.apk" }
 Copy-Item $apk.FullName "$PSScriptRoot\dist\$name" -Force
 Write-Host "APK: $PSScriptRoot\dist\$name"

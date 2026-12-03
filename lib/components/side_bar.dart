@@ -9,9 +9,14 @@ class SideBarRoute<T> extends PopupRoute<T> {
     required this.width,
     this.addBottomPadding = true,
     this.addTopPadding = true,
+    this.quarterTurns = 0,
   });
 
   final Widget widget;
+
+  /// 整個側欄（連同滑進來的方向）在 App 內轉幾個 90°（順時針），
+  /// 跟著轉了向的閱讀畫面。
+  final int quarterTurns;
 
   final bool showBarrier;
 
@@ -77,6 +82,11 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    // 轉向包在 buildTransitions 的最外層：這裡要用轉過之後的 MediaQuery
+    return Builder(builder: _buildBody);
+  }
+
+  Widget _buildBody(BuildContext context) {
     bool showSideBar = MediaQuery.sizeOf(context).width > width;
 
     Widget body = widget;
@@ -162,12 +172,31 @@ class SideBarRoute<T> extends PopupRoute<T> {
       begin: const Offset(1, 0),
       end: const Offset(0, 0),
     );
-    return SlideTransition(
+    Widget result = SlideTransition(
       position: offset.animate(
         CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
       ),
       child: RepaintBoundary(child: child),
     );
+    final turns = quarterTurns % 4;
+    if (turns != 0) {
+      EdgeInsets rotate(EdgeInsets e) => switch (turns) {
+            1 => EdgeInsets.fromLTRB(e.top, e.right, e.bottom, e.left),
+            2 => EdgeInsets.fromLTRB(e.right, e.bottom, e.left, e.top),
+            _ => EdgeInsets.fromLTRB(e.bottom, e.left, e.top, e.right),
+          };
+      final mq = MediaQuery.of(context);
+      result = MediaQuery(
+        data: mq.copyWith(
+          size: turns.isOdd ? mq.size.flipped : mq.size,
+          padding: rotate(mq.padding),
+          viewPadding: rotate(mq.viewPadding),
+          viewInsets: EdgeInsets.zero,
+        ),
+        child: RotatedBox(quarterTurns: turns, child: result),
+      );
+    }
+    return result;
   }
 }
 
@@ -180,6 +209,7 @@ Future<void> showSideBar(
   double width = 500,
   bool addTopPadding = false,
   bool addBottomPadding = true,
+  int quarterTurns = 0,
 }) {
   return Navigator.of(context).push(
     SideBarRoute(
@@ -190,6 +220,7 @@ Future<void> showSideBar(
       width: width,
       addTopPadding: addTopPadding,
       addBottomPadding: addBottomPadding,
+      quarterTurns: quarterTurns,
     ),
   );
 }
