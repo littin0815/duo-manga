@@ -15,18 +15,32 @@ import java.nio.LongBuffer
 class PrimeTts(private val dir: File) {
     private val env = OrtEnvironment.getEnvironment()
     private val frontend = PrimeFrontend(dir, env)
-    private val model: OrtSession = env.createSession(
-        File(dir, "model.onnx").absolutePath,
+    /** 欣然（單人聲模型 v2，音質最乾淨）。 */
+    private var single: OrtSession? = null
+
+    /** 三人聲模型 v2.1：0 欣然、1 安辰、2 柏文；男聲另外下載。 */
+    private var multi: OrtSession? = null
+
+    private fun open(name: String) = env.createSession(
+        File(dir, name).absolutePath,
         OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) },
     )
 
-    /** 合成一句；[rate] 是語速（1 正常，2 兩倍快）。沒東西可唸回傳空陣列。 */
-    fun synth(text: String, rate: Float): FloatArray {
+    /**
+     * 合成一句；[rate] 是語速（1 正常，2 兩倍快）；[speaker] 0 欣然、1 安辰、2 柏文。
+     * 沒東西可唸回傳空陣列。
+     */
+    fun synth(text: String, rate: Float, speaker: Int = 0): FloatArray {
         val ids = frontend.toIds(text, env)
         if (ids.phones.isEmpty()) return FloatArray(0)
+        val session = if (speaker == 0) {
+            single ?: open(SINGLE).also { single = it }
+        } else {
+            multi ?: open(MULTI).also { multi = it }
+        }
         val n = ids.phones.size.toLong()
         val shape = longArrayOf(1, n)
-        val inputs = mapOf(
+        val inputs = mutableMapOf(
             "x" to OnnxTensor.createTensor(env, LongBuffer.wrap(ids.phones), shape),
             "tone" to OnnxTensor.createTensor(env, LongBuffer.wrap(ids.tones), shape),
             "lang" to OnnxTensor.createTensor(env, LongBuffer.wrap(ids.langs), shape),
@@ -34,8 +48,11 @@ class PrimeTts(private val dir: File) {
             "noise_scale" to OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(0.667f)), longArrayOf(1)),
             "length_scale" to OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(1f / rate)), longArrayOf(1)),
         )
+        if (speaker != 0) {
+            inputs["sid"] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(speaker.toLong())), longArrayOf(1))
+        }
         try {
-            model.run(inputs).use { out ->
+            session.run(inputs).use { out ->
                 val buf = (out[0] as OnnxTensor).floatBuffer
                 val pcm = FloatArray(buf.remaining())
                 buf.get(pcm)
@@ -47,19 +64,24 @@ class PrimeTts(private val dir: File) {
     }
 
     fun close() {
-        model.close()
+        single?.close()
+        multi?.close()
         frontend.close()
     }
 
     companion object {
         const val SAMPLE_RATE = 16000
+        const val SINGLE = "model.onnx"
+        const val MULTI = "model_v21.onnx"
 
-        /** 需要的檔案（Dart 端負責下載，檔名要一致）。 */
-        val FILES = listOf(
-            "model.onnx", "g2pw.onnx", "bert_vocab.txt", "g2pw_meta.json",
+        /** 共用的檔案（Dart 端負責下載，檔名要一致）。 */
+        private val COMMON = listOf(
+            "g2pw.onnx", "bert_vocab.txt", "g2pw_meta.json",
             "char_bopomofo_dict.json", "cmudict.json",
         )
 
-        fun ready(dir: File) = FILES.all { File(dir, it).isFile }
+        fun ready(dir: File, speaker: Int = 0) =
+            COMMON.all { File(dir, it).isFile } &&
+                File(dir, if (speaker == 0) SINGLE else MULTI).isFile
     }
 }

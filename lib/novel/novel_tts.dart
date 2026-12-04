@@ -51,8 +51,11 @@ abstract class NovelTts {
         'volume': volume,
         'pitch': pitch,
         'lang': lang,
-        if (voice == primeVoice) 'primeDir': primeDir,
-        if (voice == primeVoice) 'next': next,
+        if (speakerOf(voice) case final s?) ...{
+          'primeDir': primeDir,
+          'speaker': s,
+          'next': next,
+        },
       });
     } on MissingPluginException {
       onError?.call('這個平台不支援朗讀');
@@ -126,10 +129,20 @@ abstract class NovelTts {
   static bool get continueChapter => _get<bool>('novelTtsNextChapter', true);
   static set continueChapter(bool v) => _set('novelTtsNextChapter', v);
 
-  // ---------- 聲音：系統語音或下載的台灣語音（PrimeTTS 欣然） ----------
+  // ---------- 聲音：系統語音或下載的台灣語音（PrimeTTS 欣然、安辰、柏文） ----------
 
   static const systemVoice = 'system';
   static const primeVoice = 'prime';
+  static const anchenVoice = 'prime_anchen';
+  static const bowenVoice = 'prime_bowen';
+
+  /// 台灣語音的說話人編號（0 欣然、1 安辰、2 柏文）；系統語音回傳 null。
+  static int? speakerOf(String v) => switch (v) {
+        primeVoice => 0,
+        anchenVoice => 1,
+        bowenVoice => 2,
+        _ => null,
+      };
 
   static String get voice => appdata.settings['novelTtsVoice'] as String? ?? systemVoice;
 
@@ -140,19 +153,23 @@ abstract class NovelTts {
 
   static String get primeDir => '${App.dataPath}/primetts';
 
-  static Future<bool> primeReady() async {
+  /// [speaker] 這個聲音的檔案都下載好了沒（0 欣然、1/2 男聲）。
+  static Future<bool> primeReady([int speaker = 0]) async {
     try {
-      return await _channel.invokeMethod<bool>('primeReady', {'dir': primeDir}) ?? false;
+      return await _channel.invokeMethod<bool>(
+            'primeReady',
+            {'dir': primeDir, 'speaker': speaker},
+          ) ??
+          false;
     } on MissingPluginException {
       return false;
     }
   }
 
-  /// 台灣語音要下載的檔案：存成的檔名 → 在 Hugging Face 上的路徑（都是 Apache-2.0）。
+  /// 台灣語音共用的檔案：存成的檔名 → 在 Hugging Face 上的路徑、大小（都是 Apache-2.0）。
   /// 模型：https://huggingface.co/Luigi/PrimeTTS；
   /// 注音字典、BERT 字表、英文發音字典取自它的網頁試聽版。
-  static const _primeFiles = {
-    'model.onnx': ('Luigi/PrimeTTS/resolve/main/v2_mbistft_16k/primetts_v2_xinran_fp16.onnx', 55762000),
+  static const _primeCommon = {
     'g2pw.onnx': ('Luigi/PrimeTTS/resolve/main/g2pw_int8/g2pw_int8.onnx', 159709000),
     'bert_vocab.txt': ('spaces/Luigi/PrimeTTS-vs-Inflect-Nano-v1/resolve/main/assets/g2pw/bert_vocab.txt', 110000),
     'g2pw_meta.json': ('spaces/Luigi/PrimeTTS-vs-Inflect-Nano-v1/resolve/main/assets/g2pw/g2pw_meta.json', 292000),
@@ -160,30 +177,71 @@ abstract class NovelTts {
     'cmudict.json': ('spaces/Luigi/PrimeTTS-vs-Inflect-Nano-v1/resolve/main/assets/text/cmudict.json', 6361000),
   };
 
-  /// 大約要下載多少 MB（給提示用）。
-  static int get primeDownloadMB =>
-      (_primeFiles.values.fold<int>(0, (a, b) => a + b.$2) / 1000000).round();
+  /// 欣然：單人聲模型（音質最乾淨）。
+  static const _xinranModel = (
+    'model.onnx',
+    'Luigi/PrimeTTS/resolve/main/v2_mbistft_16k/primetts_v2_xinran_fp16.onnx',
+    55762000,
+  );
 
-  /// 下載台灣語音。Hugging Face 連不上（例如在中國）就改用 hf-mirror.com。
+  /// 安辰、柏文：三人聲模型，兩個男聲共用一個檔。
+  static const _maleModel = (
+    'model_v21.onnx',
+    'Luigi/PrimeTTS/resolve/main/v21_mbistft_16k/primetts_v21_3voice.onnx',
+    116947806,
+  );
+
+  /// [speaker] 需要的全部檔案。
+  static Map<String, (String, int)> _primeFilesFor(int speaker) {
+    final (name, path, size) = speaker == 0 ? _xinranModel : _maleModel;
+    return {name: (path, size), ..._primeCommon};
+  }
+
+  /// 這個聲音還要下載多少 MB（已經有的檔案不算）。
+  static Future<int> primeDownloadMB(int speaker) async {
+    var total = 0;
+    for (final MapEntry(key: name, value: (_, size)) in _primeFilesFor(speaker).entries) {
+      if (!await File('$primeDir/$name').exists()) total += size;
+    }
+    return (total / 1000000).round();
+  }
+
+  /// 這個聲音刪掉會省下多少 MB（另一組聲音還要用的共用檔不算）。
+  static Future<int> primeDeleteMB(int speaker) async {
+    final (name, _, size) = speaker == 0 ? _xinranModel : _maleModel;
+    final (other, _, _) = speaker == 0 ? _maleModel : _xinranModel;
+    var total = size;
+    if (!await File('$primeDir/$other').exists()) {
+      total += _primeCommon.values.fold<int>(0, (a, b) => a + b.$2);
+    }
+    if (!await File('$primeDir/$name').exists()) return 0;
+    return (total / 1000000).round();
+  }
+
+  /// 下載 [speaker] 這個台灣語音。Hugging Face 連不上（例如在中國）就改用 hf-mirror.com。
   static Future<void> downloadPrime(
+    int speaker,
     void Function(double progress) onProgress,
     CancelToken cancel,
   ) async {
     final dir = Directory(primeDir);
     await dir.create(recursive: true);
-    final total = _primeFiles.values.fold<int>(0, (a, b) => a + b.$2);
+    final missing = <String, (String, int)>{};
+    for (final e in _primeFilesFor(speaker).entries) {
+      if (!await File('${dir.path}/${e.key}').exists()) missing[e.key] = e.value;
+    }
+    final total = missing.values.fold<int>(0, (a, b) => a + b.$2);
+    if (total == 0) {
+      onProgress(1);
+      return;
+    }
     var done = 0;
     final dio = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 20),
       receiveTimeout: const Duration(seconds: 60),
     ));
-    for (final MapEntry(key: name, value: (path, size)) in _primeFiles.entries) {
+    for (final MapEntry(key: name, value: (path, size)) in missing.entries) {
       final file = File('${dir.path}/$name');
-      if (await file.exists()) {
-        done += size;
-        onProgress(done / total);
-        continue;
-      }
       final part = '${file.path}.part';
       Object? error;
       for (final host in const ['https://huggingface.co/', 'https://hf-mirror.com/']) {
@@ -211,16 +269,25 @@ abstract class NovelTts {
     }
   }
 
-  /// 刪掉下載的台灣語音（先讓原生端關掉模型）。
-  static Future<void> deletePrime() async {
+  /// 刪掉 [speaker] 這組台灣語音（欣然，或兩個男聲一起）；另一組也沒了就整個資料夾刪掉。
+  /// 先讓原生端關掉模型。
+  static Future<void> deletePrime(int speaker) async {
     try {
       await _channel.invokeMethod('primeRelease');
     } on MissingPluginException {
       // 桌面版沒有原生端
     }
+    final (name, _, _) = speaker == 0 ? _xinranModel : _maleModel;
+    final (other, _, _) = speaker == 0 ? _maleModel : _xinranModel;
     final dir = Directory(primeDir);
-    if (await dir.exists()) await dir.delete(recursive: true);
-    if (voice == primeVoice) voice = systemVoice;
+    if (await File('$primeDir/$other').exists()) {
+      final f = File('$primeDir/$name');
+      if (await f.exists()) await f.delete();
+    } else if (await dir.exists()) {
+      await dir.delete(recursive: true);
+    }
+    final current = speakerOf(voice);
+    if (current != null && (current == 0) == (speaker == 0)) voice = systemVoice;
   }
 
   static const rates = [0.75, 1.0, 1.25, 1.5, 2.0];

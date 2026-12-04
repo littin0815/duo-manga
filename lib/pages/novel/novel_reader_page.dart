@@ -1093,8 +1093,9 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   /// 換聲音；台灣語音還沒下載就先問要不要下載。
   Future<void> _setTtsVoice(String v) async {
     if (v == NovelTts.voice) return;
-    if (v == NovelTts.primeVoice && !await NovelTts.primeReady()) {
-      if (!mounted || !await _downloadPrimeDialog()) return;
+    final speaker = NovelTts.speakerOf(v);
+    if (speaker != null && !await NovelTts.primeReady(speaker)) {
+      if (!mounted || !await _downloadPrimeDialog(speaker)) return;
     }
     if (!mounted) return;
     setState(() => NovelTts.voice = v);
@@ -1248,14 +1249,22 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   /// 語音設定：聲音、語速、音調、音量、停頓、翻頁與換章。
   Future<void> _showTtsSettings() async {
-    var ready = await NovelTts.primeReady();
+    // 欣然、男聲各自下載好了沒，沒下載的話要下載多少 MB
+    var ready = <bool>[false, false];
+    var needMB = <int>[0, 0];
+    Future<void> refresh() async {
+      ready = [await NovelTts.primeReady(0), await NovelTts.primeReady(1)];
+      needMB = [await NovelTts.primeDownloadMB(0), await NovelTts.primeDownloadMB(1)];
+    }
+
+    await refresh();
     if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (context) => _rotated(context, (context) {
         return StatefulBuilder(builder: (context, setDialog) {
           final cs = Theme.of(context).colorScheme;
-          final prime = NovelTts.voice == NovelTts.primeVoice;
+          final prime = NovelTts.speakerOf(NovelTts.voice) != null;
           Widget label(String text) => Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: Text(text, style: TextStyle(fontSize: 13, color: cs.primary)),
@@ -1272,8 +1281,31 @@ class _NovelReaderPageState extends State<NovelReaderPage>
               );
           Future<void> pick(String v) async {
             await _setTtsVoice(v);
-            ready = await NovelTts.primeReady();
+            await refresh();
             setDialog(() {});
+          }
+
+          Widget primeTile(String value, String name, String desc) {
+            final speaker = NovelTts.speakerOf(value)!;
+            final group = speaker == 0 ? 0 : 1;
+            return RadioListTile<String>(
+              value: value,
+              title: Text(name),
+              subtitle: Text(ready[group]
+                  ? '$desc，離線'
+                  : '$desc；需下載約 ${needMB[group]} MB'),
+              secondary: ready[group]
+                  ? IconButton(
+                      tooltip: '刪除這個語音',
+                      onPressed: () async {
+                        await _deletePrime(speaker);
+                        await refresh();
+                        setDialog(() {});
+                      },
+                      icon: const Icon(Icons.delete_outline),
+                    )
+                  : null,
+            );
           }
 
           return AlertDialog(
@@ -1299,24 +1331,9 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                             title: Text('系統語音'),
                             subtitle: Text('用手機裝的文字轉語音引擎'),
                           ),
-                          RadioListTile<String>(
-                            value: NovelTts.primeVoice,
-                            title: const Text('欣然（台灣）'),
-                            subtitle: Text(ready
-                                ? '開源 PrimeTTS，台灣口音，中英文，離線'
-                                : '開源 PrimeTTS，台灣口音，中英文；需下載約 ${NovelTts.primeDownloadMB} MB'),
-                            secondary: ready
-                                ? IconButton(
-                                    tooltip: '刪除台灣語音',
-                                    onPressed: () async {
-                                      await _deletePrime();
-                                      ready = await NovelTts.primeReady();
-                                      setDialog(() {});
-                                    },
-                                    icon: const Icon(Icons.delete_outline),
-                                  )
-                                : null,
-                          ),
+                          primeTile(NovelTts.primeVoice, '欣然（台灣女聲）', '開源 PrimeTTS，中英文'),
+                          primeTile(NovelTts.anchenVoice, '安辰（台灣男聲）', '開源 PrimeTTS，和柏文共用一個檔'),
+                          primeTile(NovelTts.bowenVoice, '柏文（台灣男聲）', '開源 PrimeTTS，和安辰共用一個檔'),
                         ],
                       ),
                     ),
@@ -1411,14 +1428,19 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (mounted) setState(() {});
   }
 
-  Future<void> _deletePrime() async {
+  Future<void> _deletePrime(int speaker) async {
+    final mb = await NovelTts.primeDeleteMB(speaker);
+    if (!mounted) return;
+    final what = speaker == 0 ? '「欣然」' : '男聲「安辰」和「柏文」（兩個共用一個檔）';
+    final using = NovelTts.speakerOf(NovelTts.voice);
+    final switchBack = using != null && (using == 0) == (speaker == 0);
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => _rotated(context, (context) {
         return AlertDialog(
           title: const Text('刪除台灣語音？'),
-          content: Text('會刪掉下載的「欣然」語音（約 ${NovelTts.primeDownloadMB} MB），改回系統語音。'
-              '之後要用可以再下載。'),
+          content: Text('會刪掉下載的$what語音，可省下約 $mb MB'
+              '${switchBack ? '，朗讀改回系統語音' : ''}。之後要用可以再下載。'),
           actions: [
             TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('取消')),
             FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('刪除')),
@@ -1429,22 +1451,27 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (ok != true) return;
     final speaking = _speaking;
     if (speaking) _stopTts();
-    await NovelTts.deletePrime();
+    await NovelTts.deletePrime(speaker);
     if (!mounted) return;
     setState(() {});
     _showNotice('已刪除台灣語音');
   }
 
   /// 下載台灣語音的對話框（問 → 下載進度）；下載好回傳 true。
-  Future<bool> _downloadPrimeDialog() async {
+  /// [speaker] 0 是欣然，1、2 是男聲安辰、柏文（共用一個檔）。
+  Future<bool> _downloadPrimeDialog(int speaker) async {
+    final mb = await NovelTts.primeDownloadMB(speaker);
+    if (!mounted) return false;
+    final female = speaker == 0;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => _rotated(context, (context) {
         return AlertDialog(
-          title: const Text('下載台灣語音「欣然」'),
+          title: Text(female ? '下載台灣女聲「欣然」' : '下載台灣男聲「安辰」「柏文」'),
           content: Text(
             '開源語音 PrimeTTS，台灣口音，中英文都能唸，不用網路也能朗讀。\n'
-            '要從 Hugging Face 下載約 ${NovelTts.primeDownloadMB} MB，'
+            '${female ? '' : '安辰和柏文在同一個檔裡，下載一次兩個男聲都能用。\n'}'
+            '要從 Hugging Face 下載約 $mb MB，'
             '建議用 Wi-Fi。不想要了可以在朗讀的聲音旁邊按垃圾桶刪除。',
           ),
           actions: [
@@ -1458,7 +1485,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     final progress = ValueNotifier<double>(0);
     final cancel = CancelToken();
     String? error;
-    final task = NovelTts.downloadPrime((p) => progress.value = p, cancel).then(
+    final task = NovelTts.downloadPrime(speaker, (p) => progress.value = p, cancel).then(
       (_) {},
       onError: (Object e) {
         if (e is DioException && CancelToken.isCancel(e)) return;
@@ -1474,7 +1501,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       barrierDismissible: false,
       builder: (context) => _rotated(context, (context) {
         return AlertDialog(
-          title: const Text('下載台灣語音'),
+          title: Text(female ? '下載「欣然」' : '下載「安辰」「柏文」'),
           content: ValueListenableBuilder<double>(
             valueListenable: progress,
             builder: (context, p, _) => Column(
@@ -1483,7 +1510,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                 LinearProgressIndicator(value: p),
                 const SizedBox(height: 8),
                 Text('${(p * 100).toStringAsFixed(0)}%　'
-                    '${(p * NovelTts.primeDownloadMB).round()} / ${NovelTts.primeDownloadMB} MB'),
+                    '${(p * mb).round()} / $mb MB'),
               ],
             ),
           ),
@@ -1507,7 +1534,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       _showNotice('下載失敗：$error');
       return false;
     }
-    final ready = await NovelTts.primeReady();
+    final ready = await NovelTts.primeReady(speaker);
     if (!ready && mounted) _showNotice('下載不完整，請再試一次');
     return ready;
   }

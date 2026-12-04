@@ -1811,6 +1811,8 @@ extension on _DualScreenSecondaryAppState {
                         _dragMoved = false;
                       }),
                       onLongPressMoveUpdate: (d) {
+                        // 最近閱讀固定照閱讀時間排，不能拖曳換位
+                        if (_shelfTab == 0) return;
                         if (d.offsetFromOrigin.distance > 12) _dragMoved = true;
                         if (!_dragMoved) return;
                         final target = _gridIndexAt(d.globalPosition, items.length);

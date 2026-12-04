@@ -46,7 +46,8 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                     if (primeDir != null) {
                         pending = null
                         tts?.stop()
-                        speakPrime(text, id, rate, primeDir, call.argument<String>("next"))
+                        val speaker = call.argument<Int>("speaker") ?: 0
+                        speakPrime(text, id, rate, primeDir, speaker, call.argument<String>("next"))
                     } else {
                         stopPrime()
                         run { speak(text, id, rate, lang, pitch) }
@@ -103,7 +104,10 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                     }
                 }
                 "primeReady" -> {
-                    res.success(PrimeTts.ready(File(call.argument<String>("dir") ?: "")))
+                    res.success(PrimeTts.ready(
+                        File(call.argument<String>("dir") ?: ""),
+                        call.argument<Int>("speaker") ?: 0,
+                    ))
                 }
                 "primeRelease" -> {
                     // 刪除語音檔之前先把模型關掉
@@ -232,7 +236,7 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
         track = null
     }
 
-    private fun speakPrime(text: String, id: String, rate: Float, dir: String, next: String?) {
+    private fun speakPrime(text: String, id: String, rate: Float, dir: String, speaker: Int, next: String?) {
         stopPrime()
         val g = gen.get()
         primeActive = true
@@ -246,14 +250,14 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                     primeDir = dir
                 }
                 val p = prime!!
-                val key = "$rate|$text"
-                val pcm = if (cacheKey == key) cachePcm!! else p.synth(text, rate)
+                val key = "$speaker|$rate|$text"
+                val pcm = if (cacheKey == key) cachePcm!! else p.synth(text, rate, speaker)
                 if (g != gen.get()) return@execute
                 main.post { if (g == gen.get()) play(pcm, id, g) }
                 if (next != null) {
-                    val nk = "$rate|$next"
+                    val nk = "$speaker|$rate|$next"
                     if (cacheKey != nk && g == gen.get()) {
-                        val np = p.synth(next, rate)
+                        val np = p.synth(next, rate, speaker)
                         cacheKey = nk; cachePcm = np
                     }
                 }

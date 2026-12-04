@@ -276,7 +276,8 @@ class DualScreenShelf {
     final favId = _favoritesTabId(folder);
     // 最近閱讀：隱藏的拿掉；連點 8 下顯示時放在最上面
     final hidden = _hidden;
-    final orderedRecent = _applyOrder('recent', recent);
+    // 最近閱讀固定照閱讀時間排（不套用拖曳過的順序）
+    final orderedRecent = recent;
     final shownRecent = [
       if (_reveal) ...orderedRecent.where((c) => hidden.contains(_comicKey(c))),
       ...orderedRecent.where((c) => !hidden.contains(_comicKey(c))),
@@ -481,6 +482,7 @@ class DualScreenShelf {
   static void _move(int tab, int from, int to) {
     if (tab < 0 || tab >= _tabs.length) return;
     final (id, _, comics) = _tabs[tab];
+    if (id == 'recent') return;
     if (from < 0 || from >= comics.length) return;
     to = to.clamp(0, comics.length - 1);
     if (from == to) return;

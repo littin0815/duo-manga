@@ -568,7 +568,12 @@ class NovelPainter {
   /// 朗讀中的那句（這一段裡的字元位置 [start, end)）底下畫一層淡淡的底色。
   void _paintHighlight(Canvas canvas, NovelPage page, (int, int) range) {
     final (hs, he) = range;
-    final paint = Paint()..color = style.textColor.withValues(alpha: 0.2);
+    // 用有顏色的底（像螢光筆），深色背景上灰色底看不出來
+    final dark = style.background.computeLuminance() < 0.3;
+    final paint = Paint()
+      ..color = dark
+          ? const Color(0xFF26A69A).withValues(alpha: 0.45)
+          : const Color(0xFFFFD54F).withValues(alpha: 0.6);
     final radius = Radius.circular(style.fontSize * 0.2);
     for (final op in page.ops) {
       switch (op) {
