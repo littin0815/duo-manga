@@ -21,6 +21,9 @@ class PrimeTts(private val dir: File) {
     /** 三人聲模型 v2.1：0 欣然、1 安辰、2 柏文；男聲另外下載。 */
     private var multi: OrtSession? = null
 
+    /** 中國口音（Kokoro）；[speaker] ≥ [KOKORO] 時用，說話人編號是 speaker − KOKORO。 */
+    private var kokoro: KokoroTts? = null
+
     private fun open(name: String) = env.createSession(
         File(dir, name).absolutePath,
         OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) },
@@ -31,6 +34,10 @@ class PrimeTts(private val dir: File) {
      * 沒東西可唸回傳空陣列。
      */
     fun synth(text: String, rate: Float, speaker: Int = 0): FloatArray {
+        if (speaker >= KOKORO) {
+            val k = kokoro ?: KokoroTts(dir, frontend, env).also { kokoro = it }
+            return k.synth(text, rate, speaker - KOKORO)
+        }
         val ids = frontend.toIds(text, env)
         if (ids.phones.isEmpty()) return FloatArray(0)
         val session = if (speaker == 0) {
@@ -66,11 +73,15 @@ class PrimeTts(private val dir: File) {
     fun close() {
         single?.close()
         multi?.close()
+        kokoro?.close()
         frontend.close()
     }
 
     companion object {
         const val SAMPLE_RATE = 16000
+        const val KOKORO = 1000
+
+        fun sampleRate(speaker: Int) = if (speaker >= KOKORO) KokoroTts.SAMPLE_RATE else SAMPLE_RATE
         const val SINGLE = "model.onnx"
         const val MULTI = "model_v21.onnx"
 
@@ -81,7 +92,10 @@ class PrimeTts(private val dir: File) {
         )
 
         fun ready(dir: File, speaker: Int = 0) =
-            COMMON.all { File(dir, it).isFile } &&
-                File(dir, if (speaker == 0) SINGLE else MULTI).isFile
+            COMMON.all { File(dir, it).isFile } && when {
+                speaker >= KOKORO -> KokoroTts.ready(dir)
+                speaker == 0 -> File(dir, SINGLE).isFile
+                else -> File(dir, MULTI).isFile
+            }
     }
 }

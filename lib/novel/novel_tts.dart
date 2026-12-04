@@ -89,6 +89,15 @@ abstract class NovelTts {
     }
   }
 
+  /// 朗讀中讓 App 保持在前台（通知列會顯示「正在朗讀」），關掉螢幕也能繼續唸。
+  static Future<void> keepAlive(bool on, {String? title}) async {
+    try {
+      await _channel.invokeMethod('keepAlive', {'on': on, 'title': title});
+    } on MissingPluginException {
+      // 桌面版不需要
+    }
+  }
+
   /// 打開 Android 的「文字轉語音」設定（換引擎、下載語音資料）。
   static Future<bool> openSystemSettings() async {
     try {
@@ -129,20 +138,31 @@ abstract class NovelTts {
   static bool get continueChapter => _get<bool>('novelTtsNextChapter', true);
   static set continueChapter(bool v) => _set('novelTtsNextChapter', v);
 
-  // ---------- 聲音：系統語音或下載的台灣語音（PrimeTTS 欣然、安辰、柏文） ----------
+  // ---------- 聲音：系統語音，或下載的開源語音 ----------
+  // 台灣口音：PrimeTTS 欣然（女）、安辰、柏文（男）
+  // 中國口音：Kokoro v1.1-zh，100 個男女聲挑一個
 
   static const systemVoice = 'system';
   static const primeVoice = 'prime';
   static const anchenVoice = 'prime_anchen';
   static const bowenVoice = 'prime_bowen';
+  static const kokoroVoice = 'kokoro';
 
-  /// 台灣語音的說話人編號（0 欣然、1 安辰、2 柏文）；系統語音回傳 null。
+  /// 原生端的說話人編號：0 欣然、1 安辰、2 柏文、1000 起是 Kokoro；系統語音回傳 null。
   static int? speakerOf(String v) => switch (v) {
         primeVoice => 0,
         anchenVoice => 1,
         bowenVoice => 2,
+        kokoroVoice => 1000 + kokoroSid,
         _ => null,
       };
+
+  /// 語音包：0 欣然、1 男聲（安辰、柏文共用）、2 中國口音（Kokoro）。
+  static int packOf(int speaker) => speaker >= 1000
+      ? 2
+      : speaker == 0
+          ? 0
+          : 1;
 
   static String get voice => appdata.settings['novelTtsVoice'] as String? ?? systemVoice;
 
@@ -151,9 +171,22 @@ abstract class NovelTts {
     appdata.saveData();
   }
 
+  /// Kokoro 選的聲音（說話人編號，3..57 女聲、58..102 男聲）。
+  static int get kokoroSid => _get<int>('novelTtsKokoroSid', 3);
+  static set kokoroSid(int v) => _set('novelTtsKokoroSid', v);
+
+  /// Kokoro v1.1 的中國口音聲音：(說話人編號, 名稱)。
+  static final kokoroVoices = [
+    for (var i = 3; i <= 57; i++) (i, '女聲 ${(i - 2).toString().padLeft(2, '0')}'),
+    for (var i = 58; i <= 102; i++) (i, '男聲 ${(i - 57).toString().padLeft(2, '0')}'),
+  ];
+
+  static String kokoroName(int sid) =>
+      kokoroVoices.firstWhere((v) => v.$1 == sid, orElse: () => (sid, '聲音 $sid')).$2;
+
   static String get primeDir => '${App.dataPath}/primetts';
 
-  /// [speaker] 這個聲音的檔案都下載好了沒（0 欣然、1/2 男聲）。
+  /// [speaker] 這個聲音的檔案都下載好了沒。
   static Future<bool> primeReady([int speaker = 0]) async {
     try {
       return await _channel.invokeMethod<bool>(
@@ -166,8 +199,8 @@ abstract class NovelTts {
     }
   }
 
-  /// 台灣語音共用的檔案：存成的檔名 → 在 Hugging Face 上的路徑、大小（都是 Apache-2.0）。
-  /// 模型：https://huggingface.co/Luigi/PrimeTTS；
+  /// 共用的檔案（中文唸法、破音字、英文字典）：存成的檔名 → 在 Hugging Face 上的路徑、大小。
+  /// 都是 Apache-2.0。模型：https://huggingface.co/Luigi/PrimeTTS；
   /// 注音字典、BERT 字表、英文發音字典取自它的網頁試聽版。
   static const _primeCommon = {
     'g2pw.onnx': ('Luigi/PrimeTTS/resolve/main/g2pw_int8/g2pw_int8.onnx', 159709000),
@@ -177,25 +210,41 @@ abstract class NovelTts {
     'cmudict.json': ('spaces/Luigi/PrimeTTS-vs-Inflect-Nano-v1/resolve/main/assets/text/cmudict.json', 6361000),
   };
 
-  /// 欣然：單人聲模型（音質最乾淨）。
-  static const _xinranModel = (
-    'model.onnx',
-    'Luigi/PrimeTTS/resolve/main/v2_mbistft_16k/primetts_v2_xinran_fp16.onnx',
-    55762000,
-  );
+  static const _kokoroRepo = 'csukuangfj/kokoro-multi-lang-v1_1/resolve/main';
 
-  /// 安辰、柏文：三人聲模型，兩個男聲共用一個檔。
-  static const _maleModel = (
-    'model_v21.onnx',
-    'Luigi/PrimeTTS/resolve/main/v21_mbistft_16k/primetts_v21_3voice.onnx',
-    116947806,
-  );
+  /// 舊版用過的 int8 壓縮模型（音質差，已改用完整版）：下載好完整版或刪除語音時順便清掉。
+  static const _legacyFiles = ['kokoro.int8.onnx'];
+
+  /// 各語音包自己的檔案。
+  static const _packs = <Map<String, (String, int)>>[
+    // 欣然：單人聲模型（音質最乾淨）
+    {
+      'model.onnx': ('Luigi/PrimeTTS/resolve/main/v2_mbistft_16k/primetts_v2_xinran_fp16.onnx', 55762000),
+    },
+    // 安辰、柏文：三人聲模型，兩個男聲共用一個檔
+    {
+      'model_v21.onnx': ('Luigi/PrimeTTS/resolve/main/v21_mbistft_16k/primetts_v21_3voice.onnx', 116947806),
+    },
+    // 中國口音：Kokoro v1.1-zh（sherpa-onnx 轉的完整版；int8 壓縮版有沙沙聲）
+    {
+      'kokoro.onnx': ('$_kokoroRepo/model.onnx', 325561476),
+      'kokoro_voices.bin': ('$_kokoroRepo/voices.bin', 53790720),
+      'kokoro_tokens.txt': ('$_kokoroRepo/tokens.txt', 1111),
+      'lexicon-zh.txt': ('$_kokoroRepo/lexicon-zh.txt', 2120131),
+      'lexicon-us-en.txt': ('$_kokoroRepo/lexicon-us-en.txt', 5956885),
+    },
+  ];
+
+  static int _size(Map<String, (String, int)> files) =>
+      files.values.fold<int>(0, (a, b) => a + b.$2);
 
   /// [speaker] 需要的全部檔案。
-  static Map<String, (String, int)> _primeFilesFor(int speaker) {
-    final (name, path, size) = speaker == 0 ? _xinranModel : _maleModel;
-    return {name: (path, size), ..._primeCommon};
-  }
+  static Map<String, (String, int)> _primeFilesFor(int speaker) =>
+      {..._packs[packOf(speaker)], ..._primeCommon};
+
+  /// 這個語音包有沒有下載（看它自己的第一個檔）。
+  static Future<bool> _packPresent(int pack) =>
+      File('$primeDir/${_packs[pack].keys.first}').exists();
 
   /// 這個聲音還要下載多少 MB（已經有的檔案不算）。
   static Future<int> primeDownloadMB(int speaker) async {
@@ -206,15 +255,16 @@ abstract class NovelTts {
     return (total / 1000000).round();
   }
 
-  /// 這個聲音刪掉會省下多少 MB（另一組聲音還要用的共用檔不算）。
+  /// 這個語音包刪掉會省下多少 MB（其他語音包還要用的共用檔不算）。
   static Future<int> primeDeleteMB(int speaker) async {
-    final (name, _, size) = speaker == 0 ? _xinranModel : _maleModel;
-    final (other, _, _) = speaker == 0 ? _maleModel : _xinranModel;
-    var total = size;
-    if (!await File('$primeDir/$other').exists()) {
-      total += _primeCommon.values.fold<int>(0, (a, b) => a + b.$2);
+    final pack = packOf(speaker);
+    if (!await _packPresent(pack)) return 0;
+    var total = _size(_packs[pack]);
+    var others = false;
+    for (var p = 0; p < _packs.length; p++) {
+      if (p != pack && await _packPresent(p)) others = true;
     }
-    if (!await File('$primeDir/$name').exists()) return 0;
+    if (!others) total += _size(_primeCommon);
     return (total / 1000000).round();
   }
 
@@ -267,9 +317,17 @@ abstract class NovelTts {
       done += size;
       onProgress(done / total);
     }
+    await _deleteLegacy();
   }
 
-  /// 刪掉 [speaker] 這組台灣語音（欣然，或兩個男聲一起）；另一組也沒了就整個資料夾刪掉。
+  static Future<void> _deleteLegacy() async {
+    for (final name in _legacyFiles) {
+      final f = File('$primeDir/$name');
+      if (await f.exists()) await f.delete();
+    }
+  }
+
+  /// 刪掉 [speaker] 所在的語音包（欣然、男聲、中國口音）；其他語音包都沒有就整個資料夾刪掉。
   /// 先讓原生端關掉模型。
   static Future<void> deletePrime(int speaker) async {
     try {
@@ -277,17 +335,41 @@ abstract class NovelTts {
     } on MissingPluginException {
       // 桌面版沒有原生端
     }
-    final (name, _, _) = speaker == 0 ? _xinranModel : _maleModel;
-    final (other, _, _) = speaker == 0 ? _maleModel : _xinranModel;
+    final pack = packOf(speaker);
+    var others = false;
+    for (var p = 0; p < _packs.length; p++) {
+      if (p != pack && await _packPresent(p)) others = true;
+    }
     final dir = Directory(primeDir);
-    if (await File('$primeDir/$other').exists()) {
-      final f = File('$primeDir/$name');
-      if (await f.exists()) await f.delete();
+    if (others) {
+      for (final name in [..._packs[pack].keys, if (pack == 2) ..._legacyFiles]) {
+        final f = File('$primeDir/$name');
+        if (await f.exists()) await f.delete();
+      }
     } else if (await dir.exists()) {
       await dir.delete(recursive: true);
     }
     final current = speakerOf(voice);
-    if (current != null && (current == 0) == (speaker == 0)) voice = systemVoice;
+    if (current != null && packOf(current) == pack) voice = systemVoice;
+  }
+
+  /// 試聽：用說話人 [speaker]（見 [speakerOf]）唸一句，不影響目前的設定。
+  static Future<void> preview(int speaker, String text, String id) async {
+    _listen();
+    try {
+      await _channel.invokeMethod('speak', {
+        'text': text,
+        'id': id,
+        'rate': rate,
+        'volume': volume,
+        'pitch': pitch,
+        'lang': 'zh-CN',
+        'primeDir': primeDir,
+        'speaker': speaker,
+      });
+    } on MissingPluginException {
+      onError?.call('這個平台不支援朗讀');
+    }
   }
 
   static const rates = [0.75, 1.0, 1.25, 1.5, 2.0];

@@ -1,4 +1,4 @@
-﻿package io.github.kyosee.venera
+package io.github.kyosee.venera
 
 import android.content.Context
 import android.content.Intent
@@ -86,6 +86,15 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                     } else {
                         res.success(false)
                     }
+                }
+                // 朗讀中保持前台（息屏也繼續唸）；暫停、停止就收掉
+                "keepAlive" -> {
+                    if (call.argument<Boolean>("on") == true) {
+                        NovelTtsService.start(context, call.argument<String>("title"))
+                    } else {
+                        NovelTtsService.stop(context)
+                    }
+                    res.success(null)
                 }
                 "volume" -> {
                     volume = (call.argument<Double>("volume") ?: 1.0).toFloat()
@@ -253,7 +262,7 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                 val key = "$speaker|$rate|$text"
                 val pcm = if (cacheKey == key) cachePcm!! else p.synth(text, rate, speaker)
                 if (g != gen.get()) return@execute
-                main.post { if (g == gen.get()) play(pcm, id, g) }
+                main.post { if (g == gen.get()) play(pcm, id, g, PrimeTts.sampleRate(speaker)) }
                 if (next != null) {
                     val nk = "$speaker|$rate|$next"
                     if (cacheKey != nk && g == gen.get()) {
@@ -265,21 +274,21 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                 main.post {
                     if (g == gen.get()) {
                         primeActive = false
-                        channel.invokeMethod("error", "台灣語音朗讀失敗：${e.message ?: e}")
+                        channel.invokeMethod("error", "下載語音朗讀失敗：${e.message ?: e}")
                     }
                 }
             }
         }
     }
 
-    private fun play(pcm: FloatArray, id: String, g: Int) {
+    private fun play(pcm: FloatArray, id: String, g: Int, sampleRate: Int) {
         if (pcm.isEmpty()) {
             primeActive = false
             channel.invokeMethod("done", id)
             return
         }
         val minBuf = AudioTrack.getMinBufferSize(
-            PrimeTts.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT,
+            sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT,
         )
         val t = AudioTrack.Builder()
             .setAudioAttributes(
@@ -291,7 +300,7 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(PrimeTts.SAMPLE_RATE)
+                    .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
@@ -311,7 +320,7 @@ class NovelTts(private val context: Context, messenger: BinaryMessenger) {
                     off += w
                 }
                 // 寫完還要等它真的播完
-                var deadline = System.currentTimeMillis() + pcm.size * 1000L / PrimeTts.SAMPLE_RATE + 1500
+                var deadline = System.currentTimeMillis() + pcm.size * 1000L / sampleRate + 1500
                 while (g == gen.get() && t.playbackHeadPosition < pcm.size &&
                     System.currentTimeMillis() < deadline
                 ) {

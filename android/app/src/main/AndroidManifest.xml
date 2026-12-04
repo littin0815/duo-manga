@@ -10,6 +10,7 @@
     <!-- 下载保活所需：前台服务、数据同步类型、CPU 唤醒锁、通知展示 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- 后台任务保活：请求系统免除电池优化，避免进入后台后进程被冻结 -->
@@ -195,6 +196,11 @@
             android:name=".BackgroundKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <!-- 小說朗讀：唸的時候開著，關掉螢幕也能繼續唸 -->
+        <service
+            android:name=".NovelTtsService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

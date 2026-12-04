@@ -97,6 +97,15 @@ class PrimeFrontend(dir: File, env: OrtEnvironment) {
 
     fun close() = g2pw.close()
 
+    /** 正規化後的每個字，和 g2pW 給的注音（例如 ㄓㄨㄥ1；不是中文字是 null）。給 Kokoro 用。 */
+    fun bopomofo(text: String, env: OrtEnvironment): Pair<List<String>, Array<String?>> {
+        val cps = codePoints(normalize(text))
+        return cps to predict(cps, env)
+    }
+
+    /** 破音字（要看上下文才知道唸法，交給 g2pW）。 */
+    fun isPolyphonic(c: String) = polyIndex.containsKey(c)
+
     class Ids(val phones: LongArray, val tones: LongArray, val langs: LongArray)
 
     /** 文字 → 模型輸入（已經在每個音素之間插入 0，也就是訓練時的 add_blank）。 */

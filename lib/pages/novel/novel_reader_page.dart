@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/components/page_curl.dart';
@@ -326,9 +327,11 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   @override
   void dispose() {
     _gapTimer?.cancel();
+    _playerIdle?.cancel();
     if (_player || _speaking) {
       _speaking = false;
       unawaited(NovelTts.stop());
+      unawaited(NovelTts.keepAlive(false));
     }
     if (NovelTts.onDone == _onTtsDone) NovelTts.onDone = null;
     if (NovelTts.onError == _onTtsError) NovelTts.onError = null;
@@ -763,6 +766,26 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   /// 工具列上方展開的小面板：'rate' 語速、'volume' 音量。
   String? _playerExtra;
 
+  /// 工具列閒置一陣子就縮成半透明小圓鈕，點一下再展開。
+  bool _playerMini = false;
+  Timer? _playerIdle;
+  static const _playerIdleDelay = Duration(seconds: 4);
+
+  /// 有人在用工具列：展開，重新計時，閒置久了再縮小。
+  void _touchPlayer() {
+    _playerIdle?.cancel();
+    if (_playerMini && mounted) setState(() => _playerMini = false);
+    _playerIdle = Timer(_playerIdleDelay, () {
+      if (!mounted || !_player) return;
+      // 語速、音量面板開著表示還在調，先不要縮
+      if (_playerExtra != null) {
+        _touchPlayer();
+        return;
+      }
+      setState(() => _playerMini = true);
+    });
+  }
+
   /// 每送一句加一；原生端回報的 done 不是最新這句就不理（被打斷的舊句子）。
   int _ttsGen = 0;
   List<TtsChunk> _ttsChunks = const [];
@@ -794,15 +817,18 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       _menu = false;
       _panel = false;
     });
+    _touchPlayer();
     _showNotice('點一下文字選從哪一句開始；直接按 ▶ 從這頁開頭唸');
   }
 
   void _closePlayer() {
     _stopTts();
+    _playerIdle?.cancel();
     if (!mounted) return;
     _volume?.listen();
     setState(() {
       _player = false;
+      _playerMini = false;
       _playerExtra = null;
       _ttsIndex = -1;
     });
@@ -816,6 +842,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     _gapTimer?.cancel();
     _resumable = false;
     unawaited(NovelTts.stop());
+    unawaited(NovelTts.keepAlive(false));
     if (!mounted) return;
     _speaking = false;
     _refreshHighlight();
@@ -845,6 +872,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (!_speaking) return;
     _gapTimer?.cancel();
     setState(() => _speaking = false);
+    unawaited(NovelTts.keepAlive(false));
     final gen = _ttsGen;
     final resumable = await NovelTts.pause();
     if (gen != _ttsGen) return;
@@ -856,10 +884,16 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   /// 播放：暫停中就接著唸；點選過（而且還在畫面上）的句子從那句唸；不然從這頁開頭唸。
   Future<void> _play() async {
     if (layout == null || _speaking) return;
+    // 選的下載語音檔案不齊（例如中國口音改用完整版模型）：先問要不要下載
+    final speaker = NovelTts.speakerOf(NovelTts.voice);
+    if (speaker != null && !await NovelTts.primeReady(speaker)) {
+      if (!mounted || !await _downloadPrimeDialog(speaker) || !mounted) return;
+    }
     NovelTts.onDone = _onTtsDone;
     NovelTts.onError = _onTtsError;
     final valid = _ttsSection == section && _ttsIndex >= 0 && _ttsIndex < _ttsChunks.length;
     setState(() => _speaking = true);
+    unawaited(NovelTts.keepAlive(true, title: book.title));
     if (valid && _resumable) {
       _resumable = false;
       if (await NovelTts.resume()) return;
@@ -1002,6 +1036,10 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     await NovelTts.speak(settings.script.apply(c.text), id, lang: _ttsLang, next: next);
   }
 
+  /// 螢幕關著（或 App 在背景）：Flutter 不畫畫面，翻頁動畫會一直等不到下一格而卡住，
+  /// 朗讀就停了。這時翻頁、換章都直接換，不跑動畫。
+  bool get _screenOff => !SchedulerBinding.instance.framesEnabled;
+
   /// 確定唸的這句在畫面上：下一頁就照平常翻過去，跳得比較遠直接跳。
   Future<void> _ttsShow(int offset) async {
     final l = layout;
@@ -1010,6 +1048,11 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (_continuous) {
       if ((index > _contIndex || index < _contIndex) && _scroll.hasClients) {
         final p = _scroll.position;
+        final to = (_pad + index * _tileExtent).clamp(p.minScrollExtent, p.maxScrollExtent);
+        if (_screenOff) {
+          _scroll.jumpTo(to);
+          return;
+        }
         await _scroll.animateTo(
           (_pad + index * _tileExtent).clamp(p.minScrollExtent, p.maxScrollExtent),
           duration: const Duration(milliseconds: 300),
@@ -1020,7 +1063,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     }
     final target = index ~/ perSpread;
     if (target == spread) return;
-    if (target == spread + 1) {
+    if (target == spread + 1 && !_screenOff) {
       await _turnPage(true);
     } else {
       _finishTurnNow();
@@ -1067,7 +1110,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       if (mounted) _showNotice('這一章唸完了');
       return;
     }
-    if (!_continuous && spread == _spreadCount - 1) {
+    if (!_continuous && spread == _spreadCount - 1 && !_screenOff) {
       await _turnPage(true);
     } else {
       await _jumpSection(section + 1);
@@ -1140,7 +1183,54 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   }
 
   /// 朗讀工具列（像影片播放器）：浮在畫面下方，選單打開時藏起來。
+  /// 朗讀工具列：閒置時縮成半透明小圓鈕，用的時候是完整的一條。
   Widget _buildPlayer(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final Widget child;
+    if (_playerMini) {
+      child = Opacity(
+        key: const ValueKey('mini'),
+        opacity: 0.5,
+        child: Material(
+          color: cs.surfaceContainerHigh,
+          elevation: 4,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: _touchPlayer,
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: Icon(
+                _speaking ? Icons.graphic_eq : Icons.play_arrow,
+                size: 30,
+                color: cs.primary,
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      // 工具列上任何一點按都算在用，重新計時
+      child = Listener(
+        key: const ValueKey('full'),
+        onPointerDown: (_) => _touchPlayer(),
+        child: _buildPlayerBar(context),
+      );
+    }
+    return AnimatedSwitcher(
+      duration: _menuDuration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(scale: animation, child: child),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildPlayerBar(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final rate = NovelTts.rate;
     final volume = NovelTts.volume;
@@ -1249,12 +1339,13 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   /// 語音設定：聲音、語速、音調、音量、停頓、翻頁與換章。
   Future<void> _showTtsSettings() async {
-    // 欣然、男聲各自下載好了沒，沒下載的話要下載多少 MB
-    var ready = <bool>[false, false];
-    var needMB = <int>[0, 0];
+    // 各語音包（欣然、男聲、中國口音）下載好了沒，沒下載的話要下載多少 MB
+    const packSpeakers = [0, 1, 1000];
+    var ready = <bool>[false, false, false];
+    var needMB = <int>[0, 0, 0];
     Future<void> refresh() async {
-      ready = [await NovelTts.primeReady(0), await NovelTts.primeReady(1)];
-      needMB = [await NovelTts.primeDownloadMB(0), await NovelTts.primeDownloadMB(1)];
+      ready = [for (final s in packSpeakers) await NovelTts.primeReady(s)];
+      needMB = [for (final s in packSpeakers) await NovelTts.primeDownloadMB(s)];
     }
 
     await refresh();
@@ -1285,26 +1376,35 @@ class _NovelReaderPageState extends State<NovelReaderPage>
             setDialog(() {});
           }
 
-          Widget primeTile(String value, String name, String desc) {
+          Widget primeTile(String value, String name, String desc, {Widget? extra}) {
             final speaker = NovelTts.speakerOf(value)!;
-            final group = speaker == 0 ? 0 : 1;
+            final group = NovelTts.packOf(speaker);
+            final delete = ready[group]
+                ? IconButton(
+                    tooltip: '刪除這個語音',
+                    onPressed: () async {
+                      await _deletePrime(speaker);
+                      await refresh();
+                      setDialog(() {});
+                    },
+                    icon: const Icon(Icons.delete_outline),
+                  )
+                : null;
             return RadioListTile<String>(
               value: value,
               title: Text(name),
               subtitle: Text(ready[group]
                   ? '$desc，離線'
                   : '$desc；需下載約 ${needMB[group]} MB'),
-              secondary: ready[group]
-                  ? IconButton(
-                      tooltip: '刪除這個語音',
-                      onPressed: () async {
-                        await _deletePrime(speaker);
-                        await refresh();
-                        setDialog(() {});
-                      },
-                      icon: const Icon(Icons.delete_outline),
-                    )
-                  : null,
+              secondary: extra == null && delete == null
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (extra != null) extra,
+                        if (delete != null) delete,
+                      ],
+                    ),
             );
           }
 
@@ -1334,6 +1434,20 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                           primeTile(NovelTts.primeVoice, '欣然（台灣女聲）', '開源 PrimeTTS，中英文'),
                           primeTile(NovelTts.anchenVoice, '安辰（台灣男聲）', '開源 PrimeTTS，和柏文共用一個檔'),
                           primeTile(NovelTts.bowenVoice, '柏文（台灣男聲）', '開源 PrimeTTS，和安辰共用一個檔'),
+                          primeTile(
+                            NovelTts.kokoroVoice,
+                            '中國口音：${NovelTts.kokoroName(NovelTts.kokoroSid)}',
+                            '開源 Kokoro，100 個男女聲可挑',
+                            extra: IconButton(
+                              tooltip: '挑聲音、試聽',
+                              onPressed: () async {
+                                await _pickKokoroVoice();
+                                await refresh();
+                                setDialog(() {});
+                              },
+                              icon: const Icon(Icons.record_voice_over_outlined),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -1431,9 +1545,14 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   Future<void> _deletePrime(int speaker) async {
     final mb = await NovelTts.primeDeleteMB(speaker);
     if (!mounted) return;
-    final what = speaker == 0 ? '「欣然」' : '男聲「安辰」和「柏文」（兩個共用一個檔）';
+    final pack = NovelTts.packOf(speaker);
+    final what = switch (pack) {
+      0 => '「欣然」',
+      1 => '男聲「安辰」和「柏文」（兩個共用一個檔）',
+      _ => '中國口音（Kokoro 的 100 個聲音共用一個檔）',
+    };
     final using = NovelTts.speakerOf(NovelTts.voice);
-    final switchBack = using != null && (using == 0) == (speaker == 0);
+    final switchBack = using != null && NovelTts.packOf(using) == pack;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => _rotated(context, (context) {
@@ -1454,23 +1573,99 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     await NovelTts.deletePrime(speaker);
     if (!mounted) return;
     setState(() {});
-    _showNotice('已刪除台灣語音');
+    _showNotice('已刪除下載的語音');
   }
 
-  /// 下載台灣語音的對話框（問 → 下載進度）；下載好回傳 true。
-  /// [speaker] 0 是欣然，1、2 是男聲安辰、柏文（共用一個檔）。
+  /// 挑中國口音（Kokoro）的聲音：100 個男女聲，每個都能試聽；點名字就用那個聲音。
+  Future<void> _pickKokoroVoice() async {
+    if (!await NovelTts.primeReady(1000)) {
+      if (!mounted || !await _downloadPrimeDialog(1000)) return;
+    }
+    if (!mounted) return;
+    // 試聽會打斷正在唸的句子：先停下來（停在這句，之後按播放從這句唸）
+    if (_speaking) _stopTts();
+    const sample = '你好，很高興認識你。今天的天氣真不錯，我們一起去公園散步吧！';
+    int? playing;
+    NovelTts.onDone = (id) {
+      if (id.startsWith('preview')) playing = null;
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _rotated(context, (context) {
+        return StatefulBuilder(builder: (context, setPicker) {
+          final cs = Theme.of(context).colorScheme;
+          final chosen = NovelTts.voice == NovelTts.kokoroVoice ? NovelTts.kokoroSid : null;
+          return AlertDialog(
+            title: const Text('中國口音：挑一個聲音'),
+            contentPadding: const EdgeInsets.only(top: 8, bottom: 8),
+            content: SizedBox(
+              width: 420,
+              height: 420,
+              child: ListView(
+                children: [
+                  for (final (sid, name) in NovelTts.kokoroVoices)
+                    ListTile(
+                      selected: chosen == sid,
+                      leading: Icon(
+                        chosen == sid ? Icons.radio_button_checked : Icons.radio_button_off,
+                        color: chosen == sid ? cs.primary : null,
+                      ),
+                      title: Text(name),
+                      trailing: IconButton(
+                        tooltip: '試聽',
+                        onPressed: () {
+                          setPicker(() => playing = sid);
+                          unawaited(NovelTts.preview(1000 + sid, sample, 'preview$sid'));
+                        },
+                        icon: Icon(playing == sid ? Icons.graphic_eq : Icons.play_circle_outline),
+                      ),
+                      onTap: () {
+                        NovelTts.kokoroSid = sid;
+                        NovelTts.voice = NovelTts.kokoroVoice;
+                        setPicker(() {});
+                      },
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('完成')),
+            ],
+          );
+        });
+      }),
+    );
+    await NovelTts.stop();
+    NovelTts.onDone = _onTtsDone;
+    if (mounted) setState(() {});
+  }
+
+  /// 下載語音的對話框（問 → 下載進度）；下載好回傳 true。
+  /// [speaker] 0 是欣然，1、2 是男聲安辰、柏文（共用一個檔），1000 起是中國口音 Kokoro。
   Future<bool> _downloadPrimeDialog(int speaker) async {
     final mb = await NovelTts.primeDownloadMB(speaker);
     if (!mounted) return false;
-    final female = speaker == 0;
+    final pack = NovelTts.packOf(speaker);
+    final (title, body) = switch (pack) {
+      0 => ('下載台灣女聲「欣然」', '開源語音 PrimeTTS，台灣口音，中英文都能唸，不用網路也能朗讀。'),
+      1 => (
+          '下載台灣男聲「安辰」「柏文」',
+          '開源語音 PrimeTTS，台灣口音，中英文都能唸，不用網路也能朗讀。\n'
+              '安辰和柏文在同一個檔裡，下載一次兩個男聲都能用。'
+        ),
+      _ => (
+          '下載中國口音語音',
+          '開源語音 Kokoro，中國口音，中英文都能唸，不用網路也能朗讀。\n'
+              '100 個男女聲在同一個檔裡，下載一次就能全部試聽、挑一個喜歡的。'
+        ),
+    };
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => _rotated(context, (context) {
         return AlertDialog(
-          title: Text(female ? '下載台灣女聲「欣然」' : '下載台灣男聲「安辰」「柏文」'),
+          title: Text(title),
           content: Text(
-            '開源語音 PrimeTTS，台灣口音，中英文都能唸，不用網路也能朗讀。\n'
-            '${female ? '' : '安辰和柏文在同一個檔裡，下載一次兩個男聲都能用。\n'}'
+            '$body\n'
             '要從 Hugging Face 下載約 $mb MB，'
             '建議用 Wi-Fi。不想要了可以在朗讀的聲音旁邊按垃圾桶刪除。',
           ),
@@ -1501,7 +1696,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       barrierDismissible: false,
       builder: (context) => _rotated(context, (context) {
         return AlertDialog(
-          title: Text(female ? '下載「欣然」' : '下載「安辰」「柏文」'),
+          title: Text(title),
           content: ValueListenableBuilder<double>(
             valueListenable: progress,
             builder: (context, p, _) => Column(
@@ -2075,6 +2270,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       final offset = _hitText(fx, fy, other);
       if (offset != null) {
         unawaited(_selectOffset(offset));
+        // 選了句子，工具列展開好讓人按播放
+        _touchPlayer();
         return;
       }
     }
