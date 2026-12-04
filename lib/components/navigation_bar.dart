@@ -489,7 +489,7 @@ class NaviPaneState extends State<NaviPane>
                             buildAppLogo(),
                             const SizedBox(width: 10),
                             const Text(
-                              '雙屏漫畫',
+                              '雙屏書閣',
                               style: TextStyle(
                                 fontSize: 22,
                                 fontWeight: FontWeight.w800,

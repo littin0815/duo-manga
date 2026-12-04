@@ -104,7 +104,7 @@ abstract final class LauncherIconService {
   /// Android swap the real home-screen launcher icon.
   static bool _ohosSupported = false;
 
-  // 雙屏漫畫：Android 不提供切換桌面圖示（只用雙屏漫畫自己的圖示），
+  // 雙屏書閣：Android 不提供切換桌面圖示（只用雙屏書閣自己的圖示），
   // 所以設定裡的入口也會隱藏。
   static bool get isSupported =>
       App.isIOS || App.isWindows || (App.isOhos && _ohosSupported);

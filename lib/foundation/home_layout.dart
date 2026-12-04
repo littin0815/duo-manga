@@ -31,7 +31,7 @@ const List<HomeSectionMeta> kHomeSections = [
   HomeSectionMeta('imageFavorites', 'Image Favorites', Icons.image_outlined),
   HomeSectionMeta('webdavLibrary', 'WebDAV Library', Icons.cloud_outlined),
   HomeSectionMeta('collections', 'Collections', Icons.library_books_outlined),
-  // 雙屏漫畫：最近閱讀已經在另一個螢幕的書架上，首頁的歷史預設放最下面
+  // 雙屏書閣：最近閱讀已經在另一個螢幕的書架上，首頁的歷史預設放最下面
   HomeSectionMeta('history', 'History', Icons.history),
 ];
 
@@ -92,7 +92,7 @@ List<HomeSectionConfig> normalizeHomeLayout() {
   return result;
 }
 
-/// 雙屏漫畫：已經存過首頁排列的使用者，把「歷史」移到最下面一次；
+/// 雙屏書閣：已經存過首頁排列的使用者，把「歷史」移到最下面一次；
 /// 之後使用者自己再怎麼排都照他的。
 void _moveHistoryLastOnce() {
   const flag = 'duoHomeHistoryLast';

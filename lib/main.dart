@@ -63,7 +63,7 @@ void main(List<String> args) {
           home: Scaffold(body: SafeArea(child: Center(child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('Unable to access app data. Close and reopen Duo Manga to retry.'.tl),
+              Text('Unable to access app data. Close and reopen DuoLoft to retry.'.tl),
               TextButton(onPressed: SystemNavigator.pop, child: Text('Close'.tl)),
             ]),
           )))),
@@ -325,7 +325,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         tertiary = light.tertiary;
       }
       return MaterialApp(
-        title: "雙屏漫畫",
+        title: "雙屏書閣",
         home: const StartupPage(),
         debugShowCheckedModeBanner: false,
         theme: getTheme(primary, secondary, tertiary, Brightness.light),

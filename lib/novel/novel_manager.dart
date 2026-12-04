@@ -90,6 +90,22 @@ class NovelManager with ChangeNotifier {
       ? (_db.select('select count(*) as c from books').first['c'] as int)
       : 0;
 
+  /// 讀過的書，最近讀的在前（主畫面「歷史」用）。
+  List<Novel> recentlyRead({int limit = 20}) => _ready
+      ? [
+          for (final r in _db.select(
+              'select * from books where read_at is not null order by read_at desc limit ?',
+              [limit]))
+            _bookFromRow(r),
+        ]
+      : const [];
+
+  /// 讀過幾本書（主畫面「歷史」的數字用）。
+  int get readCount => _ready
+      ? (_db.select('select count(*) as c from books where read_at is not null')
+          .first['c'] as int)
+      : 0;
+
   String bookDir(Novel n) => FilePath.join(root, n.id);
 
   String? coverPathOf(Novel n) =>

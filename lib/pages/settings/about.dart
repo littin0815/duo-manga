@@ -1,11 +1,11 @@
-﻿part of 'settings_page.dart';
+part of 'settings_page.dart';
 
 /// GitHub repository this build belongs to. Single edit point for a fork: the
 /// update check, the update package download, the changelog fetch and the
 /// repository link all resolve through these. Left pointing upstream, a fork
 /// would compare against upstream releases and offer the upstream build as its
 /// own update.
-// 雙屏漫畫的發佈倉庫：檢查更新、關於頁的「倉庫」連結都指向這裡
+// 雙屏書閣的發佈倉庫：檢查更新、關於頁的「倉庫」連結都指向這裡
 const kUpdateRepoOwner = 'littin0815';
 const kUpdateRepoName = 'duo-manga';
 
@@ -54,7 +54,7 @@ class _AboutSettingsState extends State<AboutSettings> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '雙屏漫畫 · ${App.version}',
+                  '雙屏書閣 · ${App.version}',
                   style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w600,
@@ -62,7 +62,7 @@ class _AboutSettingsState extends State<AboutSettings> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  "Duo Manga is a free and open-source comic reader for dual-screen handhelds such as the Retroid Pocket Duo, modified from VeneraX (a fork of Venera)."
+                  "DuoLoft is a free and open-source comic reader for dual-screen handhelds such as the Retroid Pocket Duo, modified from VeneraX (a fork of Venera)."
                       .tl,
                   style: TextStyle(
                     fontSize: 12,
@@ -297,7 +297,7 @@ Future<List<GuideBlock>> _fetchChangelog(
   _GithubUpdateConfig config,
   _GitHubRelease release,
 ) async {
-  // 雙屏漫畫：更新內容寫在 GitHub Release 頁面上。倉庫裡的 release-notes/
+  // 雙屏書閣：更新內容寫在 GitHub Release 頁面上。倉庫裡的 release-notes/
   // 是原版 VeneraX 的，同版號的檔案內容不是這個 App 的更新，所以優先用 Release 說明。
   if (release.body.trim().isNotEmpty) {
     final blocks = parseAppChangelog(release.body.replaceAll('\r\n', '\n'));

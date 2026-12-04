@@ -62,9 +62,14 @@ sealed class PageOp {}
 
 /// 橫排：畫 [painter] 的第 [srcTop]..[srcBottom] 這一條，到頁面的 [dy]。
 class TextSliceOp extends PageOp {
-  TextSliceOp(this.painter, this.srcTop, this.srcBottom, this.dx, this.dy);
+  TextSliceOp(this.painter, this.srcTop, this.srcBottom, this.dx, this.dy,
+      this.textStart, this.prefix);
 
   final TextPainter painter;
+
+  /// [painter] 裡第 [prefix] 個字（前面是段首縮排）在這一段裡的位置；朗讀高亮用。
+  final int textStart;
+  final int prefix;
   final double srcTop;
   final double srcBottom;
   final double dx;
@@ -73,9 +78,14 @@ class TextSliceOp extends PageOp {
 
 /// 直排：一個字（或一串要轉 90 度的英數字）。
 class GlyphOp extends PageOp {
-  GlyphOp(this.text, this.x, this.y, this.cell, {this.rotate = false, this.bold = false});
+  GlyphOp(this.text, this.x, this.y, this.cell,
+      {this.rotate = false, this.bold = false, this.offset = 0, this.length = 1});
 
   final String text;
+
+  /// 這個字在這一段裡的位置與長度（朗讀高亮用）。
+  final int offset;
+  final int length;
 
   /// 欄的左邊、這個字格的上緣。
   final double x;
@@ -237,7 +247,8 @@ class _Horizontal {
       if (y + h > area.height + 0.5 && (y > 0 || !page.isEmpty)) {
         // 這一行放不下：先把已經排的那一截放進這一頁，換頁
         if (top > sliceTop) {
-          page.ops.add(TextSliceOp(painter, sliceTop, top, area.left, area.top + sliceDy));
+          page.ops.add(TextSliceOp(
+              painter, sliceTop, top, area.left, area.top + sliceDy, start, prefix));
         }
         final pos = painter.getPositionForOffset(Offset(1, top + h / 2)).offset;
         final cut = math.max(0, pos - prefix);
@@ -258,7 +269,8 @@ class _Horizontal {
       y += h;
     }
     if (top > sliceTop) {
-      page.ops.add(TextSliceOp(painter, sliceTop, top, area.left, area.top + sliceDy));
+      page.ops.add(TextSliceOp(
+          painter, sliceTop, top, area.left, area.top + sliceDy, start, prefix));
     }
   }
 }
@@ -371,6 +383,8 @@ class _Vertical {
       h * cell,
       rotate: rotate,
       bold: bold,
+      offset: offset,
+      length: s.length,
     ));
     colUsed = true;
     row += h;
@@ -468,9 +482,11 @@ class NovelPainter {
     Map<String, ui.Image> images = const {},
     String footerLeft = '',
     String footerRight = '',
+    (int, int)? highlight,
   }) {
     canvas.drawRect(Offset.zero & size, Paint()..color = style.background);
     if (page == null) return;
+    if (highlight != null) _paintHighlight(canvas, page, highlight);
     for (final op in page.ops) {
       switch (op) {
         case TextSliceOp():
@@ -549,6 +565,72 @@ class NovelPainter {
     }
   }
 
+  /// 朗讀中的那句（這一段裡的字元位置 [start, end)）底下畫一層淡淡的底色。
+  void _paintHighlight(Canvas canvas, NovelPage page, (int, int) range) {
+    final (hs, he) = range;
+    final paint = Paint()..color = style.textColor.withValues(alpha: 0.2);
+    final radius = Radius.circular(style.fontSize * 0.2);
+    for (final op in page.ops) {
+      switch (op) {
+        case TextSliceOp():
+          final len = op.painter.plainText.length;
+          final a = (hs - op.textStart + op.prefix).clamp(op.prefix, len);
+          final b = (he - op.textStart + op.prefix).clamp(op.prefix, len);
+          if (a >= b) continue;
+          final boxes = op.painter.getBoxesForSelection(
+            TextSelection(baseOffset: a, extentOffset: b),
+            boxHeightStyle: ui.BoxHeightStyle.max,
+          );
+          for (final box in boxes) {
+            // 只畫這一截（這一頁）有的行
+            if (box.bottom <= op.srcTop + 0.5 || box.top >= op.srcBottom - 0.5) continue;
+            final r = box.toRect().shift(Offset(op.dx, op.dy - op.srcTop));
+            canvas.drawRRect(RRect.fromRectAndRadius(r, radius), paint);
+          }
+        case GlyphOp():
+          if (op.offset >= he || op.offset + op.length <= hs) continue;
+          final pad = style.fontSize * 0.12;
+          canvas.drawRect(
+            Rect.fromLTWH(op.x - pad, op.y, style.fontSize + pad * 2, op.cell),
+            paint,
+          );
+        case ImageOp():
+          break;
+      }
+    }
+  }
+
+  /// 頁面上 [pos] 這一點是這一段的第幾個字（點句子用）；點在空白處離字太遠回傳 null。
+  int? offsetAt(NovelPage page, Offset pos) {
+    final reach = style.fontSize * 1.2;
+    int? best;
+    var bestDist = double.infinity;
+    for (final op in page.ops) {
+      switch (op) {
+        case TextSliceOp():
+          final h = op.srcBottom - op.srcTop;
+          final dy = pos.dy < op.dy ? op.dy - pos.dy : (pos.dy > op.dy + h ? pos.dy - op.dy - h : 0.0);
+          if (dy > reach || dy >= bestDist) continue;
+          final local = Offset(pos.dx - op.dx, (pos.dy - op.dy).clamp(0.0, h - 1) + op.srcTop);
+          final p = op.painter.getPositionForOffset(local).offset;
+          final len = op.painter.plainText.length;
+          best = op.textStart + (p.clamp(op.prefix, math.max(op.prefix, len - 1)) - op.prefix).toInt();
+          bestDist = dy;
+        case GlyphOp():
+          final r = Rect.fromLTWH(op.x, op.y, style.fontSize, op.cell);
+          final dx = math.max(0.0, math.max(r.left - pos.dx, pos.dx - r.right));
+          final dy = math.max(0.0, math.max(r.top - pos.dy, pos.dy - r.bottom));
+          final d = math.sqrt(dx * dx + dy * dy);
+          if (d > reach || d >= bestDist) continue;
+          best = op.offset;
+          bestDist = d;
+        case ImageOp():
+          break;
+      }
+    }
+    return best;
+  }
+
   /// 畫成圖（[scale] 是實際像素 ÷ 邏輯像素）。
   Future<ui.Image> render(
     Size size,
@@ -557,12 +639,16 @@ class NovelPainter {
     Map<String, ui.Image> images = const {},
     String footerLeft = '',
     String footerRight = '',
+    (int, int)? highlight,
   }) {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     canvas.scale(scale);
     paint(canvas, size, page,
-        images: images, footerLeft: footerLeft, footerRight: footerRight);
+        images: images,
+        footerLeft: footerLeft,
+        footerRight: footerRight,
+        highlight: highlight);
     final picture = recorder.endRecording();
     final image = picture.toImage(
       (size.width * scale).round(),

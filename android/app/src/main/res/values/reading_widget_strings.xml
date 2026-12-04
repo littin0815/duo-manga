@@ -3,8 +3,8 @@
     <string name="reading_widget_title">Recently read</string>
     <string name="reading_widget_cover_name">Reading history · Covers</string>
     <string name="reading_widget_list_name">Reading history · List</string>
-    <string name="reading_widget_description">Comics and reading progress. Tap to open Duo Manga.</string>
-    <string name="reading_widget_open">Open Duo Manga to view comics.</string>
+    <string name="reading_widget_description">Comics and reading progress. Tap to open DuoLoft.</string>
+    <string name="reading_widget_open">Open DuoLoft to view comics.</string>
     <string name="reading_widget_continue">Continue reading</string>
     <string name="reading_widget_chapter_progress">Chapter %1$d%% read</string>
     <string name="reading_widget_preview_covers">Covers</string>

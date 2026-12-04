@@ -715,6 +715,18 @@ class _HistoryState extends State<_History> {
     );
   }
 
+  /// 讀過的小說，和漫畫歷史照時間排在一起。
+  List<Novel> novels = const [];
+  int novelCount = 0;
+
+  void _loadNovels() {
+    if (!mounted) return;
+    setState(() {
+      novels = NovelManager().recentlyRead();
+      novelCount = NovelManager().readCount;
+    });
+  }
+
   @override
   void initState() {
     history = HistoryManager().getRecent();
@@ -722,6 +734,8 @@ class _HistoryState extends State<_History> {
     HistoryManager().addListener(onHistoryChange);
     DataSync().addListener(onHistoryChange);
     DualScreenShelf.hiddenChanges.addListener(_onHiddenChange);
+    NovelManager().addListener(_loadNovels);
+    NovelManager().ensureInit().then((_) => _loadNovels());
     super.initState();
   }
 
@@ -734,6 +748,7 @@ class _HistoryState extends State<_History> {
   @override
   void dispose() {
     _titleTapTimer?.cancel();
+    NovelManager().removeListener(_loadNovels);
     HistoryManager().removeListener(onHistoryChange);
     DataSync().removeListener(onHistoryChange);
     DualScreenShelf.hiddenChanges.removeListener(_onHiddenChange);
@@ -745,11 +760,19 @@ class _HistoryState extends State<_History> {
     final tileSize = _homeComicTileSize(context);
     // 隱藏的拿掉；連點 8 下顯示時放在最前面
     final hiddenOnes = history.where(DualScreenShelf.isHidden).toList();
-    final shown = [
-      if (_reveal) ...hiddenOnes,
+    // 漫畫（History）和小說（Novel）照最後閱讀時間混排，新的在前
+    DateTime timeOf(Object e) =>
+        e is History ? e.time : (e as Novel).readAt!;
+    final mixed = <Object>[
       ...history.where((c) => !DualScreenShelf.isHidden(c)),
+      ...novels,
+    ]..sort((a, b) => timeOf(b).compareTo(timeOf(a)));
+    final shown = <Object>[
+      if (_reveal) ...hiddenOnes,
+      ...mixed,
     ];
-    final shownCount = _reveal ? count : count - hiddenOnes.length;
+    final shownCount =
+        (_reveal ? count : count - hiddenOnes.length) + novelCount;
     return SliverToBoxAdapter(
       child: _HomeSectionSurface(
         child: Column(
@@ -779,7 +802,22 @@ class _HistoryState extends State<_History> {
                   scrollDirection: Axis.horizontal,
                   itemCount: shown.length,
                   itemBuilder: (context, index) {
-                    final comic = shown[index];
+                    final entry = shown[index];
+                    if (entry is Novel) {
+                      return SizedBox(
+                        width: tileSize.width,
+                        height: tileSize.height,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => openNovel(context, entry),
+                          child: NovelCover(
+                            path: NovelManager().coverPathOf(entry),
+                            title: entry.title,
+                          ),
+                        ),
+                      ).paddingHorizontal(8).paddingVertical(2);
+                    }
+                    final comic = entry as History;
                     final heroID =
                         'home:history:${comic.type.value}:${comic.id}';
                     final tile = SimpleComicTile(

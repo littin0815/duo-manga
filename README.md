@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon-options/b-round-preview.png" width="420" alt="雙屏漫畫" />
+  <img src="assets/app_icon.png" width="160" alt="雙屏書閣" />
 </p>
 
-# 雙屏漫畫 Duo Manga
+# 雙屏書閣 DuoLoft
 
 專為 **Retroid Pocket Duo** 等上下雙螢幕掌機設計的漫畫閱讀器。上螢幕看一頁、下螢幕看下一頁，也可以讓一頁放大貫穿上下兩屏。
 
@@ -31,8 +31,8 @@ A comic reader for dual-screen handhelds such as the **Retroid Pocket Duo**: one
 
 - 新增雙螢幕閱讀（`lib/foundation/dual_screen.dart`、`android/.../DualScreen.kt`）及上述各項功能。
 - 讀取 Android 手把類比搖桿；關閉用十字鍵時的系統焦點框。
-- 改名為「雙屏漫畫」，套件名稱 `com.cyt.duo_manga`，換上新的圖示；Android 上不提供切換桌面圖示。
-- 使用者協議、關於頁等文字改為雙屏漫畫，並註明修改版關係。
+- 改名為「雙屏書閣」（原「雙屏漫畫」），套件名稱 `com.cyt.duo_manga`，換上新的圖示；Android 上不提供切換桌面圖示。
+- 使用者協議、關於頁等文字改為雙屏書閣，並註明修改版關係。
 - 檢查更新改為指向本倉庫的 Releases。
 - 移除 VeneraX 的 GitHub Actions 工作流程與 Issue 自動化（依賴原作者的簽章金鑰與設定）。
 
@@ -55,7 +55,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 本專案以 **GNU General Public License v3.0** 授權，詳見 [LICENSE](LICENSE)。修改後再散布時，也必須依 GPL 公開原始碼。
 
-使用前請閱讀 App 內的《雙屏漫畫 使用者協議與免責聲明》。
+使用前請閱讀 App 內的《雙屏書閣 使用者協議與免責聲明》。
 
 ## 致謝
 

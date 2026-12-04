@@ -41,8 +41,13 @@ class MainActivity : FlutterFragmentActivity() {
     // 雙屏掌機的第二個螢幕（見 DualScreen.kt）
     private var dualScreen: DualScreen? = null
 
+    // 小說朗讀（見 NovelTts.kt）
+    private var novelTts: NovelTts? = null
+
     override fun onDestroy() {
         rotationTransition.dispose()
+        novelTts?.dispose()
+        novelTts = null
         dualScreen?.dispose()
         dualScreen = null
         super.onDestroy()
@@ -229,6 +234,8 @@ class MainActivity : FlutterFragmentActivity() {
         ReadingWidgets.register(this, flutterEngine.dartExecutor.binaryMessenger)
         dualScreen?.dispose()
         dualScreen = DualScreen(this, flutterEngine.dartExecutor.binaryMessenger)
+        novelTts?.dispose()
+        novelTts = NovelTts(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "venera/method_channel"

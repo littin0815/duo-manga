@@ -251,7 +251,7 @@ class _HomeBackdrop extends StatelessWidget {
               child: Column(
                 children: [
                   const Text(
-                    '雙屏漫畫',
+                    '雙屏書閣',
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 36),

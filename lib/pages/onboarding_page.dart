@@ -525,7 +525,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     ),
                   ),
                   Text(
-                    '雙屏漫畫',
+                    '雙屏書閣',
                     style: TextStyle(
                       fontSize: 10,
                       color: colors.onSurfaceVariant.withValues(alpha: .6),
@@ -735,7 +735,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           const SizedBox(height: 16),
           _note(
             context,
-            'This changes Duo Manga only. Your device language stays the same.',
+            'This changes DuoLoft only. Your device language stays the same.',
           ),
         ],
       );

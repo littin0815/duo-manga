@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera/components/components.dart';
@@ -16,6 +17,7 @@ import 'package:venera/novel/novel_layout.dart';
 import 'package:venera/novel/novel_manager.dart';
 import 'package:venera/novel/novel_models.dart';
 import 'package:venera/novel/novel_text.dart';
+import 'package:venera/novel/novel_tts.dart';
 import 'package:venera/utils/volume.dart';
 
 /// 閱讀設定：預設全部小說共用；開了「此小說特定設定」的書用自己的一份。
@@ -323,6 +325,14 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   @override
   void dispose() {
+    _gapTimer?.cancel();
+    if (_player || _speaking) {
+      _speaking = false;
+      unawaited(NovelTts.stop());
+    }
+    if (NovelTts.onDone == _onTtsDone) NovelTts.onDone = null;
+    if (NovelTts.onError == _onTtsError) NovelTts.onError = null;
+    _noticeTimer?.cancel();
     _saveProgress();
     _volume?.cancel();
     _scrollIdle?.cancel();
@@ -739,6 +749,769 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     await _animateTurn(turn, complete: true);
   }
 
+  // ---------- 朗讀 ----------
+
+  /// 朗讀工具列開著：可以點句子選起點、播放暫停、上一句下一句。
+  bool _player = false;
+
+  /// 正在唸。工具列開著但沒在唸，就是暫停或還沒開始。
+  bool _speaking = false;
+
+  /// 暫停在句子中間，按播放可以接著唸（台灣語音才做得到）。
+  bool _resumable = false;
+
+  /// 工具列上方展開的小面板：'rate' 語速、'volume' 音量。
+  String? _playerExtra;
+
+  /// 每送一句加一；原生端回報的 done 不是最新這句就不理（被打斷的舊句子）。
+  int _ttsGen = 0;
+  List<TtsChunk> _ttsChunks = const [];
+
+  /// 目前這句（唸到的、暫停的或點選的）；-1 是還沒有。
+  int _ttsIndex = -1;
+  int _ttsSection = -1;
+
+  /// 唸到目前這句時翻到的位置；使用者自己翻走了，下一句就改從看到的那頁唸。
+  (int, int)? _ttsAt;
+
+  /// 句子之間的停頓。
+  Timer? _gapTimer;
+
+  String? get _ttsLang {
+    if (settings.translate) return settings.target;
+    final lang = book.language.trim();
+    if (lang.isNotEmpty) return lang;
+    return _originalCjk ? 'zh-TW' : 'en';
+  }
+
+  void _openPlayer() {
+    NovelTts.onDone = _onTtsDone;
+    NovelTts.onError = _onTtsError;
+    // 朗讀時音量鍵恢復調整音量（不翻頁）
+    _volume?.cancel();
+    setState(() {
+      _player = true;
+      _menu = false;
+      _panel = false;
+    });
+    _showNotice('點一下文字選從哪一句開始；直接按 ▶ 從這頁開頭唸');
+  }
+
+  void _closePlayer() {
+    _stopTts();
+    if (!mounted) return;
+    _volume?.listen();
+    setState(() {
+      _player = false;
+      _playerExtra = null;
+      _ttsIndex = -1;
+    });
+    _refreshHighlight();
+  }
+
+  /// 停止（工具列還開著，停在目前這句）。
+  void _stopTts() {
+    _ttsGen++;
+    _ttsAt = null;
+    _gapTimer?.cancel();
+    _resumable = false;
+    unawaited(NovelTts.stop());
+    if (!mounted) return;
+    _speaking = false;
+    _refreshHighlight();
+  }
+
+  void _onTtsError(String message) {
+    if (!mounted) return;
+    _showNotice(message);
+    _stopTts();
+  }
+
+  /// 閱讀頁自己的提示（幾秒後消失）。
+  String? _notice;
+  Timer? _noticeTimer;
+
+  void _showNotice(String message) {
+    _noticeTimer?.cancel();
+    setState(() => _notice = message);
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _notice = null);
+    });
+  }
+
+  Future<void> _togglePlay() => _speaking ? _pause() : _play();
+
+  Future<void> _pause() async {
+    if (!_speaking) return;
+    _gapTimer?.cancel();
+    setState(() => _speaking = false);
+    final gen = _ttsGen;
+    final resumable = await NovelTts.pause();
+    if (gen != _ttsGen) return;
+    _resumable = resumable;
+    // 系統語音的暫停其實是停掉了：之後就算回報唸完也不理
+    if (!resumable) _ttsGen++;
+  }
+
+  /// 播放：暫停中就接著唸；點選過（而且還在畫面上）的句子從那句唸；不然從這頁開頭唸。
+  Future<void> _play() async {
+    if (layout == null || _speaking) return;
+    NovelTts.onDone = _onTtsDone;
+    NovelTts.onError = _onTtsError;
+    final valid = _ttsSection == section && _ttsIndex >= 0 && _ttsIndex < _ttsChunks.length;
+    setState(() => _speaking = true);
+    if (valid && _resumable) {
+      _resumable = false;
+      if (await NovelTts.resume()) return;
+      if (!_speaking || !mounted) return;
+      await _speakCurrent();
+      return;
+    }
+    _resumable = false;
+    if (valid && _chunkVisible(_ttsIndex)) {
+      await _speakCurrent();
+      return;
+    }
+    await _ttsFrom(_currentStart() ?? 0);
+  }
+
+  /// 這一段的句子（[force] 重新讀，例如要開始唸時，翻譯可能換過）。
+  Future<bool> _loadChunks({bool force = false}) async {
+    if (!force && _ttsSection == section && _ttsChunks.isNotEmpty) return true;
+    final s = section;
+    try {
+      final blocks = await _loadBlocks(s);
+      if (!mounted || s != section) return false;
+      if (_ttsSection != s) _ttsIndex = -1;
+      _ttsSection = s;
+      _ttsChunks = NovelTts.chunks(blocks);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 第 [i] 句在不在目前看得到的頁上。
+  bool _chunkVisible(int i) {
+    final l = layout;
+    if (l == null || i < 0 || i >= _ttsChunks.length) return false;
+    final p = l.pageOf(_ttsChunks[i].start);
+    if (_continuous) return p >= _contIndex && p <= _contIndex + 1;
+    return p ~/ perSpread == spread;
+  }
+
+  /// 從這一段的 [offset] 那句開始唸。
+  Future<void> _ttsFrom(int offset) async {
+    if (!await _loadChunks(force: true)) {
+      _stopTts();
+      return;
+    }
+    if (!_speaking || !mounted) return;
+    _ttsIndex = _ttsChunks.indexWhere((c) => c.end > offset);
+    if (_ttsIndex < 0) return _ttsNextSection();
+    await _speakCurrent();
+  }
+
+  /// 點了這一段的第 [offset] 個字：選它所在的那句（正在唸就直接跳過去唸）。
+  Future<void> _selectOffset(int offset) async {
+    if (!await _loadChunks()) return;
+    if (!mounted || _ttsChunks.isEmpty) return;
+    var i = _ttsChunks.indexWhere((c) => c.end > offset);
+    if (i < 0) i = _ttsChunks.length - 1;
+    _resumable = false;
+    _ttsIndex = i;
+    if (_speaking) {
+      await _speakCurrent();
+    } else {
+      _refreshHighlight();
+    }
+  }
+
+  /// 上一句／下一句。還沒有目前這句就從這頁開頭那句算。
+  Future<void> _stepSentence(int delta) async {
+    if (!await _loadChunks()) return;
+    if (!mounted || _ttsChunks.isEmpty) return;
+    var i = _ttsIndex;
+    if (i < 0 || (!_speaking && !_chunkVisible(i))) {
+      final start = _currentStart() ?? 0;
+      i = _ttsChunks.indexWhere((c) => c.end > start);
+      if (i < 0) i = _ttsChunks.length - 1;
+    } else {
+      i += delta;
+    }
+    if (i >= _ttsChunks.length) {
+      if (_speaking) {
+        _ttsGen++;
+        unawaited(NovelTts.stop());
+        await _ttsNextSection();
+      }
+      return;
+    }
+    if (i < 0) i = 0;
+    _resumable = false;
+    _ttsIndex = i;
+    if (_speaking) {
+      await _speakCurrent();
+    } else {
+      await _ttsShow(_ttsChunks[i].start);
+      _refreshHighlight();
+    }
+  }
+
+  /// 正在唸（或暫停、點選）的那句在這一段裡的位置（畫高亮用）；沒有是 null。
+  (int, int)? get _ttsRange {
+    if (!_player || _ttsSection != section) return null;
+    if (_ttsIndex < 0 || _ttsIndex >= _ttsChunks.length) return null;
+    final c = _ttsChunks[_ttsIndex];
+    return (c.start, c.end);
+  }
+
+  /// 另一個螢幕上次送的頁有沒有畫高亮（有的話換句時要重送，把它擦掉）。
+  bool _otherHighlighted = false;
+
+  /// 目前這組的第 [slot] 頁有沒有唸到的字。
+  bool _onPage(int slot) {
+    final r = _ttsRange;
+    final l = layout;
+    if (r == null || l == null) return false;
+    final i = spread * perSpread + slot;
+    if (i < 0 || i >= l.pages.length) return false;
+    final end = i + 1 < l.pages.length ? l.pages[i + 1].start : 1 << 30;
+    return r.$1 < end && r.$2 > l.pages[i].start;
+  }
+
+  /// 換句或停止時重畫高亮：主畫面重建就好；另一個螢幕要重送那頁的圖。
+  void _refreshHighlight() {
+    if (!mounted) return;
+    setState(() {});
+    if (dual && !_continuous && (_otherHighlighted || _onPage(1 - _mainSlot))) {
+      unawaited(_pushOtherWith(null));
+    }
+  }
+
+  Future<void> _speakCurrent() async {
+    final c = _ttsChunks[_ttsIndex];
+    if (NovelTts.follow) await _ttsShow(c.start);
+    if (!_speaking || !mounted) return;
+    _refreshHighlight();
+    _ttsAt = _continuous || !NovelTts.follow ? null : (section, spread);
+    final id = '${++_ttsGen}';
+    final next = _ttsIndex + 1 < _ttsChunks.length
+        ? settings.script.apply(_ttsChunks[_ttsIndex + 1].text)
+        : null;
+    await NovelTts.speak(settings.script.apply(c.text), id, lang: _ttsLang, next: next);
+  }
+
+  /// 確定唸的這句在畫面上：下一頁就照平常翻過去，跳得比較遠直接跳。
+  Future<void> _ttsShow(int offset) async {
+    final l = layout;
+    if (l == null || l.pages.isEmpty) return;
+    final index = l.pageOf(offset);
+    if (_continuous) {
+      if ((index > _contIndex || index < _contIndex) && _scroll.hasClients) {
+        final p = _scroll.position;
+        await _scroll.animateTo(
+          (_pad + index * _tileExtent).clamp(p.minScrollExtent, p.maxScrollExtent),
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
+    final target = index ~/ perSpread;
+    if (target == spread) return;
+    if (target == spread + 1) {
+      await _turnPage(true);
+    } else {
+      _finishTurnNow();
+      setState(() => spread = target);
+      _afterChange();
+    }
+  }
+
+  void _onTtsDone(String id) {
+    if (!_speaking || !mounted || id != '$_ttsGen') return;
+    final at = _ttsAt;
+    // 唸的時候使用者自己翻頁或換章：改從看到的那頁開頭唸
+    if (section != _ttsSection || (at != null && at != (section, spread))) {
+      unawaited(_ttsFrom(_currentStart() ?? 0));
+      return;
+    }
+    _ttsIndex++;
+    void go() {
+      if (!_speaking || !mounted) return;
+      if (_ttsIndex >= _ttsChunks.length) {
+        unawaited(_ttsNextSection());
+      } else {
+        unawaited(_speakCurrent());
+      }
+    }
+
+    final gap = NovelTts.gap;
+    _gapTimer?.cancel();
+    if (gap > 0) {
+      _gapTimer = Timer(Duration(milliseconds: gap), go);
+    } else {
+      go();
+    }
+  }
+
+  Future<void> _ttsNextSection() async {
+    if (section + 1 >= book.sections.length) {
+      _stopTts();
+      if (mounted) _showNotice('已經唸完了');
+      return;
+    }
+    if (!NovelTts.continueChapter) {
+      _stopTts();
+      if (mounted) _showNotice('這一章唸完了');
+      return;
+    }
+    if (!_continuous && spread == _spreadCount - 1) {
+      await _turnPage(true);
+    } else {
+      await _jumpSection(section + 1);
+    }
+    if (!_speaking || !mounted) return;
+    await _ttsFrom(0);
+  }
+
+  /// 換語速：正在唸就用新語速重唸這句。
+  void _setTtsRate(double r) {
+    setState(() => NovelTts.rate = r);
+    _respeak();
+  }
+
+  /// 設定改了（語速、音調、聲音）：正在唸或暫停中，這句用新設定重唸。
+  void _respeak() {
+    _resumable = false;
+    if (_speaking && _ttsIndex >= 0 && _ttsIndex < _ttsChunks.length) {
+      unawaited(_speakCurrent());
+    }
+  }
+
+  /// 換聲音；台灣語音還沒下載就先問要不要下載。
+  Future<void> _setTtsVoice(String v) async {
+    if (v == NovelTts.voice) return;
+    if (v == NovelTts.primeVoice && !await NovelTts.primeReady()) {
+      if (!mounted || !await _downloadPrimeDialog()) return;
+    }
+    if (!mounted) return;
+    setState(() => NovelTts.voice = v);
+    _respeak();
+  }
+
+  /// 點在 [fx]、[fy]（0..1）的位置是第幾個字；[other] 是另一個螢幕。
+  int? _hitText(double fx, double fy, bool other) {
+    final p = painter;
+    final l = layout;
+    final size = _mainSize;
+    if (p == null || l == null || size == null) return null;
+    if (_continuous) {
+      if (other || !_scroll.hasClients) return null;
+      final tile = _tileSize;
+      final ext = _tileExtent;
+      final pos = Offset(fx * size.width, fy * size.height);
+      final off = _scroll.position.pixels;
+      final double along;
+      final double cross;
+      if (_ttb) {
+        along = pos.dy + off - _pad;
+        cross = pos.dx - (size.width - tile.width) / 2;
+      } else {
+        along = (_rtl ? size.width - pos.dx : pos.dx) + off - _pad;
+        cross = pos.dy - (size.height - tile.height) / 2;
+      }
+      final i = (along / ext).floor();
+      if (i < 0 || i >= l.pages.length) return null;
+      final within = along - i * ext;
+      final local = _ttb
+          ? Offset(cross, within)
+          : Offset(_rtl ? ext - within : within, cross);
+      return p.offsetAt(l.pages[i], local);
+    }
+    if (other && !dual) return null;
+    final slot = other ? 1 - _mainSlot : _mainSlot;
+    final page = _currentPage(slot);
+    if (page == null) return null;
+    final s = other ? _otherLogical : size;
+    return p.offsetAt(page, Offset(fx * s.width, fy * s.height));
+  }
+
+  /// 朗讀工具列（像影片播放器）：浮在畫面下方，選單打開時藏起來。
+  Widget _buildPlayer(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final rate = NovelTts.rate;
+    final volume = NovelTts.volume;
+    Widget extra;
+    switch (_playerExtra) {
+      case 'rate':
+        extra = Wrap(
+          spacing: 8,
+          children: [
+            for (final r in NovelTts.rates)
+              ChoiceChip(
+                label: Text(NovelTts.rateLabel(r)),
+                selected: rate == r,
+                onSelected: (_) => _setTtsRate(r),
+              ),
+          ],
+        );
+      case 'volume':
+        extra = SizedBox(
+          width: 300,
+          child: Row(
+            children: [
+              const Icon(Icons.volume_down, size: 20),
+              Expanded(
+                child: Slider(
+                  value: volume,
+                  onChanged: (v) => setState(() => NovelTts.volume = v),
+                ),
+              ),
+              const Icon(Icons.volume_up, size: 20),
+              SizedBox(
+                width: 44,
+                child: Text('${(volume * 100).round()}%', textAlign: TextAlign.end),
+              ),
+            ],
+          ),
+        );
+      default:
+        extra = const SizedBox.shrink();
+    }
+    return Material(
+      color: cs.surfaceContainerHigh.withValues(alpha: 0.95),
+      elevation: 6,
+      borderRadius: BorderRadius.circular(28),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedSize(
+              duration: _menuDuration,
+              curve: Curves.easeOutCubic,
+              child: _playerExtra == null
+                  ? const SizedBox(width: 0)
+                  : Padding(padding: const EdgeInsets.fromLTRB(8, 8, 8, 0), child: extra),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '關閉朗讀',
+                  onPressed: _closePlayer,
+                  icon: const Icon(Icons.close),
+                ),
+                IconButton(
+                  tooltip: '上一句',
+                  onPressed: () => _stepSentence(-1),
+                  icon: const Icon(Icons.skip_previous),
+                ),
+                IconButton.filled(
+                  tooltip: _speaking ? '暫停' : '播放',
+                  iconSize: 32,
+                  onPressed: _togglePlay,
+                  icon: Icon(_speaking ? Icons.pause : Icons.play_arrow),
+                ),
+                IconButton(
+                  tooltip: '下一句',
+                  onPressed: () => _stepSentence(1),
+                  icon: const Icon(Icons.skip_next),
+                ),
+                TextButton(
+                  onPressed: () => setState(
+                      () => _playerExtra = _playerExtra == 'rate' ? null : 'rate'),
+                  child: Text(NovelTts.rateLabel(rate),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                ),
+                IconButton(
+                  tooltip: '音量',
+                  isSelected: _playerExtra == 'volume',
+                  onPressed: () => setState(
+                      () => _playerExtra = _playerExtra == 'volume' ? null : 'volume'),
+                  icon: Icon(volume == 0 ? Icons.volume_off : Icons.volume_up),
+                ),
+                IconButton(
+                  tooltip: '語音設定',
+                  onPressed: _showTtsSettings,
+                  icon: const Icon(Icons.tune),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 語音設定：聲音、語速、音調、音量、停頓、翻頁與換章。
+  Future<void> _showTtsSettings() async {
+    var ready = await NovelTts.primeReady();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _rotated(context, (context) {
+        return StatefulBuilder(builder: (context, setDialog) {
+          final cs = Theme.of(context).colorScheme;
+          final prime = NovelTts.voice == NovelTts.primeVoice;
+          Widget label(String text) => Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Text(text, style: TextStyle(fontSize: 13, color: cs.primary)),
+              );
+          Widget slider(String title, String value, Widget child) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    SizedBox(width: 72, child: Text(title)),
+                    Expanded(child: child),
+                    SizedBox(width: 56, child: Text(value, textAlign: TextAlign.end)),
+                  ],
+                ),
+              );
+          Future<void> pick(String v) async {
+            await _setTtsVoice(v);
+            ready = await NovelTts.primeReady();
+            setDialog(() {});
+          }
+
+          return AlertDialog(
+            title: const Text('語音設定'),
+            contentPadding: const EdgeInsets.only(top: 8, bottom: 8),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    label('聲音'),
+                    RadioGroup<String>(
+                      groupValue: NovelTts.voice,
+                      onChanged: (v) {
+                        if (v != null) pick(v);
+                      },
+                      child: Column(
+                        children: [
+                          const RadioListTile<String>(
+                            value: NovelTts.systemVoice,
+                            title: Text('系統語音'),
+                            subtitle: Text('用手機裝的文字轉語音引擎'),
+                          ),
+                          RadioListTile<String>(
+                            value: NovelTts.primeVoice,
+                            title: const Text('欣然（台灣）'),
+                            subtitle: Text(ready
+                                ? '開源 PrimeTTS，台灣口音，中英文，離線'
+                                : '開源 PrimeTTS，台灣口音，中英文；需下載約 ${NovelTts.primeDownloadMB} MB'),
+                            secondary: ready
+                                ? IconButton(
+                                    tooltip: '刪除台灣語音',
+                                    onPressed: () async {
+                                      await _deletePrime();
+                                      ready = await NovelTts.primeReady();
+                                      setDialog(() {});
+                                    },
+                                    icon: const Icon(Icons.delete_outline),
+                                  )
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.settings_voice_outlined),
+                      title: const Text('系統文字轉語音設定'),
+                      subtitle: const Text('換引擎、下載語音資料（系統語音用）'),
+                      onTap: () async {
+                        if (!await NovelTts.openSystemSettings() && mounted) {
+                          _showNotice('打不開系統的文字轉語音設定');
+                        }
+                      },
+                    ),
+                    label('聲音調整'),
+                    slider(
+                      '語速',
+                      NovelTts.rateLabel(NovelTts.rate),
+                      Slider(
+                        value: NovelTts.rate.clamp(0.5, 3.0),
+                        min: 0.5,
+                        max: 3.0,
+                        divisions: 10,
+                        onChanged: (v) => setDialog(() => NovelTts.rate = v),
+                        onChangeEnd: (_) {
+                          setState(() {});
+                          _respeak();
+                        },
+                      ),
+                    ),
+                    slider(
+                      '音調',
+                      prime ? '—' : NovelTts.pitch.toStringAsFixed(2),
+                      Slider(
+                        value: NovelTts.pitch.clamp(0.5, 2.0),
+                        min: 0.5,
+                        max: 2.0,
+                        divisions: 6,
+                        onChanged: prime ? null : (v) => setDialog(() => NovelTts.pitch = v),
+                        onChangeEnd: (_) => _respeak(),
+                      ),
+                    ),
+                    if (prime)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 104, bottom: 4),
+                        child: Text('台灣語音不能調音調',
+                            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                      ),
+                    slider(
+                      '音量',
+                      '${(NovelTts.volume * 100).round()}%',
+                      Slider(
+                        value: NovelTts.volume,
+                        onChanged: (v) {
+                          setDialog(() => NovelTts.volume = v);
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                    slider(
+                      '句間停頓',
+                      NovelTts.gap == 0 ? '無' : '${(NovelTts.gap / 1000).toStringAsFixed(2)} 秒',
+                      Slider(
+                        value: NovelTts.gap.toDouble().clamp(0, 1500),
+                        min: 0,
+                        max: 1500,
+                        divisions: 6,
+                        onChanged: (v) => setDialog(() => NovelTts.gap = v.round()),
+                      ),
+                    ),
+                    label('播放'),
+                    SwitchListTile(
+                      title: const Text('唸到下一頁自動翻頁'),
+                      value: NovelTts.follow,
+                      onChanged: (v) => setDialog(() => NovelTts.follow = v),
+                    ),
+                    SwitchListTile(
+                      title: const Text('一章唸完接著唸下一章'),
+                      value: NovelTts.continueChapter,
+                      onChanged: (v) => setDialog(() => NovelTts.continueChapter = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('完成')),
+            ],
+          );
+        });
+      }),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _deletePrime() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => _rotated(context, (context) {
+        return AlertDialog(
+          title: const Text('刪除台灣語音？'),
+          content: Text('會刪掉下載的「欣然」語音（約 ${NovelTts.primeDownloadMB} MB），改回系統語音。'
+              '之後要用可以再下載。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('刪除')),
+          ],
+        );
+      }),
+    );
+    if (ok != true) return;
+    final speaking = _speaking;
+    if (speaking) _stopTts();
+    await NovelTts.deletePrime();
+    if (!mounted) return;
+    setState(() {});
+    _showNotice('已刪除台灣語音');
+  }
+
+  /// 下載台灣語音的對話框（問 → 下載進度）；下載好回傳 true。
+  Future<bool> _downloadPrimeDialog() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => _rotated(context, (context) {
+        return AlertDialog(
+          title: const Text('下載台灣語音「欣然」'),
+          content: Text(
+            '開源語音 PrimeTTS，台灣口音，中英文都能唸，不用網路也能朗讀。\n'
+            '要從 Hugging Face 下載約 ${NovelTts.primeDownloadMB} MB，'
+            '建議用 Wi-Fi。不想要了可以在朗讀的聲音旁邊按垃圾桶刪除。',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('下載')),
+          ],
+        );
+      }),
+    );
+    if (ok != true || !mounted) return false;
+    final progress = ValueNotifier<double>(0);
+    final cancel = CancelToken();
+    String? error;
+    final task = NovelTts.downloadPrime((p) => progress.value = p, cancel).then(
+      (_) {},
+      onError: (Object e) {
+        if (e is DioException && CancelToken.isCancel(e)) return;
+        error = '$e';
+      },
+    );
+    var closed = false;
+    unawaited(task.whenComplete(() {
+      if (!closed && mounted) Navigator.of(context, rootNavigator: true).maybePop();
+    }));
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _rotated(context, (context) {
+        return AlertDialog(
+          title: const Text('下載台灣語音'),
+          content: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (context, p, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LinearProgressIndicator(value: p),
+                const SizedBox(height: 8),
+                Text('${(p * 100).toStringAsFixed(0)}%　'
+                    '${(p * NovelTts.primeDownloadMB).round()} / ${NovelTts.primeDownloadMB} MB'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                cancel.cancel();
+              },
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      }),
+    );
+    closed = true;
+    await task;
+    progress.dispose();
+    if (!mounted) return false;
+    if (cancel.isCancelled) return false;
+    if (error != null) {
+      _showNotice('下載失敗：$error');
+      return false;
+    }
+    final ready = await NovelTts.primeReady();
+    if (!ready && mounted) _showNotice('下載不完整，請再試一次');
+    return ready;
+  }
+
   static const _flipDuration = Duration(milliseconds: 640);
 
   /// 雙屏翻頁模式：紙從一個螢幕翻到另一個螢幕。
@@ -1129,11 +1902,13 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     final size = _otherLogical;
     final scale = _dpr * _ppiScale;
     final (fl, fr) = page == null ? ('', '') : _footer(slot);
+    final hl = _onPage(slot) ? _ttsRange : null;
+    _otherHighlighted = hl != null;
     final key = '${book.id}|$section|$spread|$slot|${_layoutKey()}|'
-        '${settings.theme}|${page?.image != null && _images.containsKey(page!.image)}';
+        '${settings.theme}|${page?.image != null && _images.containsKey(page!.image)}|$hl';
     try {
       final image = await painter!.render(size, scale, page,
-          images: _images, footerLeft: fl, footerRight: fr);
+          images: _images, footerLeft: fl, footerRight: fr, highlight: hl);
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       final w = image.width, h = image.height;
       image.dispose();
@@ -1215,7 +1990,10 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       return true;
     }
     if (back) {
-      if (event is KeyDownEvent) Navigator.of(context).maybePop();
+      if (event is KeyDownEvent) {
+        // 朗讀工具列開著：先關工具列
+        _player ? _closePlayer() : Navigator.of(context).maybePop();
+      }
       return true;
     }
     return false;
@@ -1225,7 +2003,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (!mounted) return;
     if (kind == 'tap') {
       // 和主畫面同一套：兩邊翻頁、中間開關選單
-      _tapAt(dx, dy);
+      _tapAt(dx, dy, other: true);
       return;
     }
     if (_menu || _panel) return;
@@ -1251,8 +2029,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     }
   }
 
-  /// 點了畫面上 [fx]（0..1）的位置。
-  void _tapAt(double fx, double fy) {
+  /// 點了畫面上 [fx]（0..1）的位置；[other] 是另一個螢幕。
+  void _tapAt(double fx, double fy, {bool other = false}) {
     if (_panel) {
       setState(() => _panel = false);
       return;
@@ -1260,6 +2038,18 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     if (_menu) {
       setState(() => _menu = false);
       return;
+    }
+    if (_player) {
+      // 朗讀工具列開著：點到字就選那一句
+      if (_playerExtra != null) {
+        setState(() => _playerExtra = null);
+        return;
+      }
+      final offset = _hitText(fx, fy, other);
+      if (offset != null) {
+        unawaited(_selectOffset(offset));
+        return;
+      }
     }
     if (fx < 0.3) {
       _turnPage(_rtl);
@@ -1428,6 +2218,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                               _images,
                               _footer(_mainSlot),
                               '$section|$spread|${_images.length}|${style.hashCode}',
+                              highlight: _ttsRange,
                             ),
                           ),
                   ),
@@ -1479,6 +2270,48 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                     key: const ValueKey('toast'),
                     child: _buildToast(context),
                   ),
+                if (_notice != null)
+                  Positioned(
+                    key: const ValueKey('notice'),
+                    left: 0,
+                    right: 0,
+                    // 朗讀工具列開著時往上移，不要被擋住
+                    bottom: _player && !_menu && !_panel ? 120 : 48,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 32),
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .inverseSurface
+                                .withValues(alpha: 0.92),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _notice!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.onInverseSurface,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_player && !_menu && !_panel)
+                  Positioned(
+                    key: const ValueKey('player'),
+                    left: 0,
+                    right: 0,
+                    bottom: 16,
+                    child: SafeArea(
+                      top: false,
+                      child: Center(child: _buildPlayer(context)),
+                    ),
+                  ),
                 ..._buildMenu(context),
               ],
             );
@@ -1511,6 +2344,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
             _images,
             ('', ''),
             '$section|$i|${_images.length}|${style.hashCode}',
+            highlight: _ttsRange,
           ),
         ),
       ),
@@ -1723,6 +2557,12 @@ class _NovelReaderPageState extends State<NovelReaderPage>
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
+            _barButton(
+              _player ? Icons.voice_over_off_outlined : Icons.record_voice_over_outlined,
+              _player ? '關閉朗讀' : '朗讀',
+              _player ? _closePlayer : _openPlayer,
+              selected: _player,
+            ),
             _barButton(Icons.toc, '目錄', _showToc),
             _barButton(Icons.text_fields, '字體排版',
                 () => setState(() => _panel = !_panel), selected: _panel),
@@ -2108,7 +2948,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 }
 
 class _PagePainter extends CustomPainter {
-  _PagePainter(this.painter, this.page, this.images, this.footer, this.key);
+  _PagePainter(this.painter, this.page, this.images, this.footer, this.key,
+      {this.highlight});
 
   final NovelPainter painter;
   final NovelPage? page;
@@ -2116,15 +2957,24 @@ class _PagePainter extends CustomPainter {
   final (String, String) footer;
   final String key;
 
+  /// 朗讀中的那句。
+  final (int, int)? highlight;
+
   @override
   void paint(Canvas canvas, Size size) {
     painter.paint(canvas, size, page,
-        images: images, footerLeft: footer.$1, footerRight: footer.$2);
+        images: images,
+        footerLeft: footer.$1,
+        footerRight: footer.$2,
+        highlight: highlight);
   }
 
   @override
   bool shouldRepaint(_PagePainter old) =>
-      old.key != key || !identical(old.page, page) || !identical(old.painter, painter);
+      old.key != key ||
+      old.highlight != highlight ||
+      !identical(old.page, page) ||
+      !identical(old.painter, painter);
 }
 
 /// 翻頁動畫：書本（捲起來翻走）或滑動。

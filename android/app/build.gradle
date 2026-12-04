@@ -90,11 +90,11 @@ android {
     }
 
     defaultConfig {
-        // 雙屏漫畫：VeneraX 的雙屏修改版，用自己的 applicationId，和官方 VeneraX 分開。
+        // 雙屏書閣：VeneraX 的雙屏修改版，用自己的 applicationId，和官方 VeneraX 分開。
         // 設環境變數 DUO_DEMO=1 建置時，改成獨立的演示版：可和正式版並存，資料從零開始。
         def isDemo = System.getenv("DUO_DEMO") == "1"
         applicationId = isDemo ? "com.cyt.duo_manga.demo" : "com.cyt.duo_manga"
-        manifestPlaceholders += [appLabel: isDemo ? "雙屏漫畫 演示" : "雙屏漫畫"]
+        manifestPlaceholders += [appLabel: isDemo ? "雙屏書閣 演示" : "雙屏書閣"]
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
         minSdk = flutter.minSdkVersion
@@ -159,6 +159,8 @@ dependencies {
     implementation 'androidx.documentfile:documentfile:1.0.1'
     // 提供 NotificationCompat 与 ContextCompat.startForegroundService，供后台下载前台服务使用。
     implementation 'androidx.core:core-ktx:1.13.1'
+    // 小說朗讀的台灣語音（PrimeTTS）：在手機上跑 ONNX 模型；模型本身是使用者在 App 裡下載
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.16.1'
     testImplementation 'org.mockito:mockito-core:5.20.0'

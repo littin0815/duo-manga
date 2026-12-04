@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 雙屏漫畫的圖示：紅橘背景＋上下兩塊螢幕，一個圓形漫畫對話框跨過兩屏
-     （原始設計 docs/icon-options/b-round.svg）。前景已經留好安全區，不需要再內縮。 -->
+<!-- 雙屏書閣的圖示：深藍背景上一本攤開的書，左頁 3:4、右頁 9:16，就是掌機直拿時
+     左右並排的兩個螢幕；中間的縫是轉軸，右頁夾著書籤
+     （原始設計 docs/icon-options/loft6.svg）。前景已經留好安全區，不需要再內縮。 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
   <background android:drawable="@mipmap/ic_launcher_duo_bg"/>
   <foreground android:drawable="@mipmap/ic_launcher_duo_fg"/>

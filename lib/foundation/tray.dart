@@ -106,7 +106,7 @@ class TrayController with TrayListener, WindowListener {
 
   Menu _buildMenu() => Menu(
         items: [
-          MenuItem(key: _menuShow, label: 'Show Duo Manga'.tl),
+          MenuItem(key: _menuShow, label: 'Show DuoLoft'.tl),
           MenuItem.separator(),
           MenuItem(key: _menuQuit, label: 'Exit'.tl),
         ],
