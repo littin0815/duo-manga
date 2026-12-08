@@ -233,6 +233,9 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   );
   _Turn? _turn;
   double _dragDist = 0;
+
+  /// 拖曳在另一個方向（橫排時是上下）移動的距離：上下滑比左右多，就當作上下滑翻頁。
+  double _dragCross = 0;
   bool _dragTried = false;
 
   // 連續捲動
@@ -1779,14 +1782,19 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   // 拖曳翻頁（翻頁模式、同一章裡）：紙跟著手指翻
   void _dragStart(DragStartDetails d) {
     _dragDist = 0;
+    _dragCross = 0;
     _dragTried = false;
   }
+
+  /// 橫排時上下滑（上下移動比左右多）：放手時照上下方向翻頁，跟另一個螢幕一樣。
+  bool get _verticalSwipe => !_ttb && _dragCross.abs() > _dragDist.abs();
 
   void _dragUpdate(DragUpdateDetails d, Size size) {
     if (_menu || _panel) return;
     _dragDist += _ttb ? d.delta.dy : d.delta.dx;
+    _dragCross += _ttb ? d.delta.dx : d.delta.dy;
     if (_turn == null) {
-      if (_dragTried || _dragDist.abs() < 10) return;
+      if (_dragTried || _dragDist.abs() < 10 || _verticalSwipe) return;
       _dragTried = true;
       final forward = _ttb || !_rtl ? _dragDist < 0 : _dragDist > 0;
       final target = spread + (forward ? 1 : -1);
@@ -1822,6 +1830,16 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       final go = p > 0.3 || v * sign > 600;
       _dragDist = 0;
       unawaited(_animateTurn(turn, complete: go));
+      return;
+    }
+    // 橫排上下滑：往上滑下一頁、往下滑上一頁（和另一個螢幕的手勢一樣）
+    if (_verticalSwipe) {
+      final vy = d.velocity.pixelsPerSecond.dy;
+      if (_dragCross.abs() > 40 || vy.abs() > 300) {
+        _turnPage((_dragCross != 0 ? _dragCross : vy) < 0);
+      }
+      _dragDist = 0;
+      _dragCross = 0;
       return;
     }
     // 沒有跟著手指翻（例如要換章）：照滑動方向翻一頁
