@@ -75,3 +75,4 @@ app_chapters_raw.json
 # 本機測試用的小說檔案、影片素材（有版權，不進倉庫）
 /測試用小說/
 /video-assets/
+/B站影片/
