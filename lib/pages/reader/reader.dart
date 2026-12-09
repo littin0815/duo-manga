@@ -719,7 +719,17 @@ class _ReaderState extends State<Reader>
       return false;
     }
     final action = DualScreenKeys.match(event.logicalKey);
-    if (action == null) return false;
+    if (action == null) {
+      // 搖桿「單頁放大」：R3 切換放大上屏還是下屏（R3 沒綁給別的動作時）
+      final gallery = _imageViewController;
+      if (event.logicalKey == LogicalKeyboardKey.gameButtonThumbRight &&
+          gallery is _GalleryModeState &&
+          effectiveSetting('dualScreenStickZoomMode') == 'single') {
+        if (event is KeyDownEvent) gallery.toggleStickZoomScreen();
+        return true;
+      }
+      return false;
+    }
     if (event is! KeyUpEvent) {
       _runShortcut(switch (action) {
         DualScreenKeyAction.prevPage => ShortcutAction.prevPage,

@@ -160,8 +160,8 @@ class DualScreen(private val activity: Activity, messenger: BinaryMessenger) {
                     )
                 }
                 // 跨屏放大時只更新位置，不動 pendingShow（重開畫面時仍要用完整的圖）
-                "span" -> {
-                    if (secondaryReady) secondaryChannel?.invokeMethod("span", call.arguments)
+                "span", "zoom" -> {
+                    if (secondaryReady) secondaryChannel?.invokeMethod(call.method, call.arguments)
                     res.success(null)
                 }
                 "userTurns" -> {

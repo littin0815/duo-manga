@@ -945,6 +945,23 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       : null,
                   useDeviceSettings: useDeviceSpecificSettings,
                 ),
+              if (DualScreen.available)
+                SelectSetting(
+                  title: '搖桿放大',
+                  settingKey: 'dualScreenStickZoomMode',
+                  optionTranslation: const {
+                    'both': '同時放大（上下屏一起）',
+                    'single': '單頁放大（按 R3 切換上屏／下屏）',
+                  },
+                  onChanged: () {
+                    widget.onChanged?.call('dualScreenStickZoomMode');
+                  },
+                  comicId: isEnabledSpecificSettings ? widget.comicId : null,
+                  comicSource: isEnabledSpecificSettings
+                      ? widget.comicSource
+                      : null,
+                  useDeviceSettings: useDeviceSpecificSettings,
+                ),
               if (App.isAndroid || App.isOhos)
                 _SwitchSetting(
                   title: 'Turn page by volume keys'.tl,

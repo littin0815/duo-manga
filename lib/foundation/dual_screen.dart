@@ -378,6 +378,17 @@ class DualScreen {
     }
   }
 
+  /// 搖桿放大時，另一個螢幕那頁也照同樣的倍率放大，看推的方向那一區。
+  /// [dir] 是畫面上的方向（方形範圍 -1..1，0 是置中）；[zoom] 為 1 是回到原本大小。
+  static Future<void> zoomOther(double zoom, Offset dir) async {
+    if (!_open) return;
+    try {
+      await _channel.invokeMethod('zoom', [zoom, dir.dx, dir.dy]);
+    } catch (e) {
+      Log.error('DualScreen', 'Failed to zoom: $e');
+    }
+  }
+
   /// 清空另一個螢幕；[message] 不是 null 時顯示一行說明文字。
   static Future<void> clear({String? message, required int background}) async {
     if (!_open) return;
@@ -588,6 +599,10 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
 
   /// 跨屏模式：圖片在這個螢幕上的位置（實際像素）。null 是一般的置中顯示。
   Rect? _span;
+
+  /// 搖桿放大：倍率和看哪個方向（方形範圍 -1..1）。換頁、換畫面時回到 1。
+  double _zoom = 1.0;
+  Offset _zoomDir = Offset.zero;
 
   /// 書架模式（不在閱讀頁時）；null 是閱讀模式。
   List<_ShelfTab>? _shelf;
@@ -867,6 +882,20 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
         }
         return;
       }
+      if (call.method == 'zoom') {
+        final z = call.arguments;
+        if (z is List && z.length == 3) {
+          final zoom = (z[0] as num).toDouble();
+          final dir = Offset((z[1] as num).toDouble(), (z[2] as num).toDouble());
+          if (zoom != _zoom || dir != _zoomDir) {
+            setState(() {
+              _zoom = zoom;
+              _zoomDir = dir;
+            });
+          }
+        }
+        return;
+      }
       if (call.method == 'rotate') {
         final turns = call.arguments;
         if (turns is int && turns != _quarterTurns) {
@@ -896,6 +925,9 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
       }
       // 其他訊息都是閱讀頁送的：離開書架模式
       if (_shelf != null) setState(_disposeShelf);
+      // 換頁、換畫面：搖桿放大回到原本大小
+      _zoom = 1.0;
+      _zoomDir = Offset.zero;
       final version = ++_version;
       final bg = args['background'];
       if (bg is int) _background = Color(bg);
@@ -1081,7 +1113,22 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  child,
+                  // 搖桿放大：和主畫面一樣，圖片往反方向移，讓推的那一側進到畫面裡
+                  if (_zoom != 1.0 && _span == null && _image != null)
+                    ClipRect(
+                      child: Transform(
+                        alignment: Alignment.center,
+                        transform: Matrix4.diagonal3Values(_zoom, _zoom, 1)
+                          ..setTranslationRaw(
+                            -_zoomDir.dx * c.maxWidth * (_zoom - 1) / 2,
+                            -_zoomDir.dy * c.maxHeight * (_zoom - 1) / 2,
+                            0,
+                          ),
+                        child: child,
+                      ),
+                    )
+                  else
+                    child,
                   if (_loading)
                     Center(
                       child: SizedBox(

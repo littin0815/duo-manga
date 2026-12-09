@@ -492,6 +492,8 @@ class Settings with ChangeNotifier {
     'enableTurnPageByVolumeKey': true,
     // 雙屏掌機：翻頁模式一次翻兩頁（上下屏兩張都換新的，不重複）
     'dualScreenTwoPageTurn': false,
+    // 雙屏掌機：推類比搖桿放大。both 上下屏同時放大；single 只放大一個螢幕，按 R3 換上屏／下屏
+    'dualScreenStickZoomMode': 'both',
     // 雙屏掌機：閱讀頁在 App 內旋轉（0 不轉、1 順轉 90°、3 逆轉 90°），
     // 不受系統強制橫屏影響；dualScreenSpan：橫屏時一頁放大貫穿上下屏
     'dualScreenRotation': 0,

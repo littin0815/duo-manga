@@ -107,30 +107,81 @@ class _GalleryModeState extends State<_GalleryMode>
       return;
     }
     if (m < _stickDead) {
+      _stickDir = Offset.zero;
       _resetStickZoom();
+      return;
+    }
+    // 只看推的方向：把圓形的方向換成方形，斜推時能到角落
+    final big = math.max(x.abs(), y.abs());
+    _stickDir = Offset(x / big, y / big);
+    _applyStickZoom(_stickDir);
+  }
+
+  /// 搖桿現在推的方向（畫面方向，方形範圍 -1..1）；沒推是 Offset.zero。
+  Offset _stickDir = Offset.zero;
+
+  /// 「單頁放大」時放大的是另一個螢幕（false 是主畫面）。按 R3 切換。
+  bool _stickZoomOther = false;
+
+  /// 另一個螢幕現在有沒有被搖桿放大。
+  bool _otherZoomed = false;
+
+  bool get _stickZoomBoth =>
+      reader.effectiveSetting('dualScreenStickZoomMode') != 'single';
+
+  /// R3：「單頁放大」時切換放大上屏還是下屏；搖桿還推著就馬上換過去。
+  void toggleStickZoomScreen() {
+    if (!mounted) return;
+    _stickZoomOther = !_stickZoomOther;
+    final top = _stickZoomOther != DualScreen.mainIsTop;
+    showToast(message: top ? '搖桿放大：上屏' : '搖桿放大：下屏', context: context);
+    if (_stickDir != Offset.zero && !reader.dualSpanActive) {
+      _resetStickZoom();
+      _applyStickZoom(_stickDir);
+    }
+  }
+
+  /// 放大固定倍率（按鍵設定裡選），看 [dir] 那個方向。
+  /// 「同時放大」上下屏一起；「單頁放大」只放大選定的那個螢幕。
+  void _applyStickZoom(Offset dir) {
+    final zoom = DualScreenKeys.stickZoom;
+    final both = _stickZoomBoth;
+    if (both || _stickZoomOther) {
+      // 另一個螢幕換頁後會回到原本大小，所以每次搖桿有變化都重送
+      _otherZoomed = true;
+      DualScreen.zoomOther(zoom, dir);
+    } else if (_otherZoomed) {
+      _otherZoomed = false;
+      DualScreen.zoomOther(1.0, Offset.zero);
+    }
+    if (!both && _stickZoomOther) {
+      _resetMainZoom();
       return;
     }
     final controller = photoViewControllers[reader.page];
     final initial = controller?.getInitialScale?.call();
     final size = context.size;
     if (controller == null || initial == null || size == null) return;
-    // 放大固定倍率（按鍵設定裡選），只看推的方向：把圓形的方向換成方形，斜推時能到角落
-    final zoom = DualScreenKeys.stickZoom;
-    final big = math.max(x.abs(), y.abs());
-    final ux = x / big;
-    final uy = y / big;
     // 圖片往反方向移，讓推的那一側（邊或角）進到畫面裡
     controller.updateMultiple(
       scale: initial * zoom,
       position: Offset(
-        -ux * size.width * (zoom - 1) / 2,
-        -uy * size.height * (zoom - 1) / 2,
+        -dir.dx * size.width * (zoom - 1) / 2,
+        -dir.dy * size.height * (zoom - 1) / 2,
       ),
     );
     _stickZoomed = true;
   }
 
   void _resetStickZoom() {
+    if (_otherZoomed) {
+      _otherZoomed = false;
+      DualScreen.zoomOther(1.0, Offset.zero);
+    }
+    _resetMainZoom();
+  }
+
+  void _resetMainZoom() {
     if (!_stickZoomed) return;
     _stickZoomed = false;
     final controller = photoViewControllers[reader.page];
