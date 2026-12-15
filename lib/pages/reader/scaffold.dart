@@ -1073,6 +1073,18 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
             onPressed: context.reader.toggleDualSpan,
           ),
         ),
+      // 一次翻兩頁：配對和漫畫原本的跨頁對不上時，錯開一頁
+      if (context.reader.twoPageTurn)
+        Tooltip(
+          message: "偏移一頁（對齊跨頁）",
+          child: IconButton(
+            icon: const Icon(Icons.auto_stories),
+            onPressed: () {
+              context.reader.shiftTwoPagePairing();
+              update();
+            },
+          ),
+        ),
       if (DualScreen.available &&
           context.reader.mode.isGallery &&
           context.reader.dualSpan)

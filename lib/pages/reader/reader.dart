@@ -1408,6 +1408,27 @@ abstract mixin class _ReaderLocation {
     return toPage(page - 1);
   }
 
+  /// 一次翻兩頁時把上下屏的配對錯開一頁（例如 1-2 變 2-3），對齊漫畫原本的跨頁。
+  /// 之後照樣兩頁一翻，配對就一直維持錯開後的樣子。在最後一頁時改往回一頁。
+  void shiftTwoPagePairing() {
+    if (!_twoPageTurn) return;
+    final target = _validatePage(page + 1)
+        ? page + 1
+        : _validatePage(page - 1)
+            ? page - 1
+            : null;
+    if (target == null) return;
+    // 偏移用滑動動畫，不用翻書動畫
+    _slideNextTurn = true;
+    toPage(target);
+    _slideNextTurn = false;
+  }
+
+  /// 下一次換頁用一般的滑動動畫（偏移一頁時）
+  bool _slideNextTurn = false;
+
+  bool get twoPageTurn => _twoPageTurn;
+
   /// 雙屏一次翻兩頁：只在翻頁模式、上下屏各顯示一張（沒開跨屏、每頁一張）時。
   bool get _twoPageTurn =>
       DualScreen.available &&

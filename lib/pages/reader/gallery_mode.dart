@@ -1448,7 +1448,7 @@ class _GalleryModeState extends State<_GalleryMode>
     // Unmounted pager, e.g. while a chapter that failed to load shows its error.
     if (!controller.hasClients) return Future.value();
     // 一次翻兩頁：書本翻頁動畫（雙屏攤開時紙從一個螢幕翻到另一個）
-    if (reader._twoPageTurn) {
+    if (reader._twoPageTurn && !reader._slideNextTurn) {
       if (_canFlip) {
         final flip = _flipToPage(page);
         if (flip != null) return flip;
