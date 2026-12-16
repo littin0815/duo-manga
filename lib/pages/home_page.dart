@@ -7,6 +7,9 @@ import 'package:venera/foundation/background_keepalive.dart';
 import 'package:venera/foundation/battery_optimization.dart';
 import 'package:venera/foundation/comic_collection_store.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/comic_state_repository.dart';
+import 'package:venera/foundation/comic_type.dart';
+import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/foundation/consts.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/dual_screen_shelf.dart';
@@ -688,31 +691,17 @@ class _HistoryState extends State<_History> {
     });
   }
 
+  /// 長按：和其他地方一樣的底部選單，多一個隱藏（下方螢幕和首頁都不顯示）。
   void _showHideMenu(History comic) {
     final hidden = DualScreenShelf.isHidden(comic);
-    showDialog(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(
-          comic.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        children: [
-          SimpleDialogOption(
-            onPressed: () {
-              Navigator.of(context).pop();
-              DualScreenShelf.setHidden(comic, !hidden);
-            },
-            child: Text(hidden ? '取消隱藏' : '隱藏').paddingVertical(8),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消').paddingVertical(8),
-          ),
-        ],
+    showHomeComicMenu(context, comic, extra: [
+      MenuEntry(
+        group: MenuGroup.organize,
+        icon: hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+        text: hidden ? '取消隱藏' : '隱藏',
+        onClick: () => DualScreenShelf.setHidden(comic, !hidden),
       ),
-    );
+    ]);
   }
 
   /// 讀過的小說，和漫畫歷史照時間排在一起。
@@ -759,13 +748,16 @@ class _HistoryState extends State<_History> {
   Widget build(BuildContext context) {
     final tileSize = _homeComicTileSize(context);
     // 隱藏的拿掉；連點 8 下顯示時放在最前面
-    final hiddenOnes = history.where(DualScreenShelf.isHidden).toList();
+    final hiddenOnes = <Object>[
+      ...history.where(DualScreenShelf.isHidden),
+      ...novels.where(DualScreenShelf.isHidden),
+    ];
     // 漫畫（History）和小說（Novel）照最後閱讀時間混排，新的在前
     DateTime timeOf(Object e) =>
         e is History ? e.time : (e as Novel).readAt!;
     final mixed = <Object>[
       ...history.where((c) => !DualScreenShelf.isHidden(c)),
-      ...novels,
+      ...novels.where((b) => !DualScreenShelf.isHidden(b)),
     ]..sort((a, b) => timeOf(b).compareTo(timeOf(a)));
     final shown = <Object>[
       if (_reveal) ...hiddenOnes,
@@ -804,18 +796,38 @@ class _HistoryState extends State<_History> {
                   itemBuilder: (context, index) {
                     final entry = shown[index];
                     if (entry is Novel) {
-                      return SizedBox(
+                      final novelHidden = DualScreenShelf.isHidden(entry);
+                      final novelTile = SizedBox(
                         width: tileSize.width,
                         height: tileSize.height,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: () => openNovel(context, entry),
-                          child: NovelCover(
-                            path: NovelManager().coverPathOf(entry),
-                            title: entry.title,
+                          onLongPress: () => showNovelMenu(context, entry, extra: [
+                            MenuEntry(
+                              group: MenuGroup.organize,
+                              icon: novelHidden
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                              text: novelHidden ? '取消隱藏' : '隱藏',
+                              onClick: () =>
+                                  DualScreenShelf.setHidden(entry, !novelHidden),
+                            ),
+                          ]),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: NovelKindBadge(
+                              child: NovelCover(
+                                path: NovelManager().coverPathOf(entry),
+                                title: entry.title,
+                              ),
+                            ),
                           ),
                         ),
                       ).paddingHorizontal(8).paddingVertical(2);
+                      return novelHidden
+                          ? Opacity(opacity: 0.4, child: novelTile)
+                          : novelTile;
                     }
                     final comic = entry as History;
                     final heroID =
@@ -1295,9 +1307,15 @@ class _LocalState extends State<_Local> {
                             onTap: () => _openNovelSeries(s),
                             // 長按：和小說書架一樣的選單（刪除等）
                             onLongPress: () => showSeriesMenu(context, s),
-                            child: NovelCover(
-                              path: NovelManager().seriesCoverPath(s),
-                              title: s.title,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: NovelKindBadge(
+                                series: !s.isSingle,
+                                child: NovelCover(
+                                  path: NovelManager().seriesCoverPath(s),
+                                  title: s.title,
+                                ),
+                              ),
                             ),
                           ),
                         ).paddingHorizontal(8).paddingVertical(2);
@@ -1309,6 +1327,8 @@ class _LocalState extends State<_Local> {
                         heroID: heroID,
                         width: tileSize.width,
                         height: tileSize.height,
+                        onLongPress: () =>
+                            showHomeComicMenu(context, local[index]),
                         onTap: () {
                           context.to(
                             () => ComicPage(
@@ -2410,4 +2430,55 @@ class __ChartLineState extends State<_ChartLine>
       ],
     ).fixHeight(28);
   }
+}
+
+/// 首頁格子長按的漫畫選單：繼續讀、詳情（和其他地方同一種底部選單）。
+void showHomeComicMenu(
+  BuildContext context,
+  Comic comic, {
+  List<MenuEntry> extra = const [],
+}) {
+  final nav = App.mainNavigatorKey?.currentContext ?? context;
+  final local = const ComicStateRepository()
+      .load(comic.sourceKey, comic.id)
+      .localComic;
+  final history =
+      HistoryManager().find(comic.id, ComicType.fromKey(comic.sourceKey));
+  final size = MediaQuery.sizeOf(context);
+  showMenuX(
+    context,
+    Offset(size.width / 2 - 121, size.height / 2),
+    [
+      MenuEntry(
+        action: MenuAction.read,
+        role: MenuEntryRole.primary,
+        icon: Icons.menu_book_outlined,
+        text: history == null ? '開始讀' : '繼續讀',
+        onClick: () {
+          if (local != null) {
+            local.read();
+          } else {
+            nav.to(() => ReaderWithLoading(
+                  id: comic.id,
+                  sourceKey: comic.sourceKey,
+                ));
+          }
+        },
+      ),
+      MenuEntry(
+        action: MenuAction.details,
+        icon: Icons.chrome_reader_mode_outlined,
+        text: '詳情',
+        onClick: () => nav.to(() => ComicPage(
+              id: comic.id,
+              sourceKey: comic.sourceKey,
+              cover: comic.cover,
+              title: comic.title,
+            )),
+      ),
+      ...extra,
+    ],
+    title: comic.title,
+    subtitle: '漫畫',
+  );
 }

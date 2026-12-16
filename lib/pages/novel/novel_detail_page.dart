@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/novel/novel_manager.dart';
 import 'package:venera/novel/novel_models.dart';
@@ -60,51 +61,41 @@ class _NovelDetailPageState extends State<NovelDetailPage> {
   /// 右上「⋮」：這一本的選單（換這本書的封面、刪除這本）。
   Future<void> _bookMenu() async {
     final custom = NovelManager().hasCustomCover(book);
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      // 橫屏時預設最高只有半個螢幕多，選項會被切掉
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(title: Text(book.title, maxLines: 2, overflow: TextOverflow.ellipsis)),
-            const Divider(height: 1),
-            ListTile(
-              autofocus: true,
-              leading: const Icon(Icons.image_outlined),
-              title: const Text('封面：選擇圖片…'),
-              onTap: () => Navigator.pop(context, 'pick'),
-            ),
-            if (custom)
-              ListTile(
-                leading: const Icon(Icons.restore),
-                title: const Text('封面：恢復原本的封面'),
-                onTap: () => Navigator.pop(context, 'reset'),
-              ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('刪除這本'),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-          ],
+    String? picked;
+    await showMenuX(
+      context,
+      Offset(MediaQuery.sizeOf(context).width - 260, 80),
+      [
+        MenuEntry(
+          group: MenuGroup.organize,
+          icon: Icons.image_outlined,
+          text: '封面：選擇圖片…',
+          onClick: () => picked = 'pick',
         ),
-      ),
+        if (custom)
+          MenuEntry(
+            group: MenuGroup.organize,
+            icon: Icons.restore,
+            text: '封面：恢復原本的封面',
+            onClick: () => picked = 'reset',
+          ),
+        MenuEntry(
+          action: MenuAction.remove,
+          destructive: true,
+          icon: Icons.delete_outline,
+          text: '刪除這本',
+          onClick: () => picked = 'delete',
+        ),
+      ],
+      title: book.title,
+      subtitle: '小說',
     );
+    final action = picked;
     if (action == 'delete') {
       if (!mounted) return;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('刪除這本？'),
-          content: const Text('會刪掉 App 裡的檔案和閱讀進度，原本匯入的檔案不受影響。'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('刪除')),
-          ],
-        ),
-      );
-      if (ok == true) await NovelManager().deleteBook(book);
+      if (await confirmDeleteNovel(context, book.title)) {
+        await NovelManager().deleteBook(book);
+      }
       return;
     }
     if (action == 'pick') {

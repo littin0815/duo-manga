@@ -229,7 +229,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   // 翻頁動畫
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 480),
+    duration: const Duration(milliseconds: 360),
   );
   _Turn? _turn;
   double _dragDist = 0;
@@ -1737,11 +1737,15 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     return ready;
   }
 
-  static const _flipDuration = Duration(milliseconds: 640);
+  static const _flipDuration = Duration(milliseconds: 440);
 
   /// 雙屏翻頁模式：紙從一個螢幕翻到另一個螢幕。
   bool get _crossFlip =>
-      perSpread == 2 && settings.turnStyle == 'book' && DualScreen.canHingeFlip;
+      perSpread == 2 &&
+      settings.turnStyle == 'book' &&
+      DualScreen.canHingeFlip &&
+      !WidgetsBinding
+          .instance.platformDispatcher.accessibilityFeatures.disableAnimations;
 
   /// 下一次送到另一個螢幕的頁要帶的翻頁指令。
   Map<String, Object?>? _pendingFlip;
@@ -1753,6 +1757,15 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   Future<void> _animateTurn(_Turn turn, {required bool complete}) async {
     final end = complete != _reversed(turn) ? 1.0 : 0.0;
+    // 系統開了「移除動畫」：直接翻到結果
+    if (WidgetsBinding
+        .instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
+      _anim.value = end;
+      if (!mounted || !identical(_turn, turn)) return;
+      if (complete) turn.commit?.call();
+      setState(() => _turn = null);
+      return;
+    }
     try {
       await _anim
           .animateTo(
@@ -2632,7 +2645,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   // ---------- 選單（和漫畫閱讀器一樣的上下工具列） ----------
 
-  static const _menuDuration = Duration(milliseconds: 220);
+  static const _menuDuration = Duration(milliseconds: 180);
 
   List<Widget> _buildMenu(BuildContext context) {
     final open = _menu || _panel;

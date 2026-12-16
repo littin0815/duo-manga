@@ -595,6 +595,20 @@ class NovelManager with ChangeNotifier {
     _progressChanged();
   }
 
+  /// 刪除閱讀紀錄：從最近閱讀拿掉，進度歸零（書本身留在書架上）。
+  void forgetRead(Novel book) {
+    book
+      ..section = 0
+      ..offset = 0
+      ..percent = 0
+      ..readAt = null;
+    _db.execute(
+      'update books set section = 0, offset = 0, percent = 0, read_at = null where id = ?',
+      [book.id],
+    );
+    notifyListeners();
+  }
+
   Timer? _notifyTimer;
 
   /// 讀書時進度一直變，書架不用每一頁都重新整理。

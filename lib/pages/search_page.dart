@@ -7,6 +7,7 @@ import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/global_state.dart';
 import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/pages/aggregated_search_page.dart';
@@ -49,17 +50,12 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {});
   }
 
-  /// 搜尋小說（書源）還是漫畫；記在 implicitData，下次打開沿用。
-  bool novelMode = appdata.implicitData['searchNovelMode'] == true;
+  /// 搜尋小說（書源）還是漫畫；跟著全 App 的「漫畫／小說」切換。
+  bool get novelMode => ContentKind.novel.value;
 
-  void setNovelMode(bool v) {
-    if (v == novelMode) return;
-    setState(() {
-      novelMode = v;
-      suggestions.clear();
-    });
-    appdata.implicitData['searchNovelMode'] = v;
-    appdata.writeImplicitData();
+  void _onKind() {
+    if (!mounted) return;
+    setState(() => suggestions.clear());
   }
 
   void search([String? text]) {
@@ -174,6 +170,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void initState() {
+    ContentKind.novel.addListener(_onKind);
     findSearchSources();
     var defaultSearchTarget = appdata.settings['defaultSearchTarget'];
     if (defaultSearchTarget == "_aggregated_") {
@@ -190,6 +187,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    ContentKind.novel.removeListener(_onKind);
     focusNode.dispose();
     appdata.settings.removeListener(updateSearchSourcesIfNeeded);
     super.dispose();
@@ -259,14 +257,9 @@ class _SearchPageState extends State<SearchPage> {
     return SliverToBoxAdapter(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-        child: SegmentedButton<bool>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(value: false, icon: Icon(Icons.collections_bookmark_outlined), label: Text('漫畫')),
-            ButtonSegment(value: true, icon: Icon(Icons.menu_book_outlined), label: Text('小說')),
-          ],
-          selected: {novelMode},
-          onSelectionChanged: (s) => setNovelMode(s.first),
+        child: const Align(
+          alignment: Alignment.centerLeft,
+          child: KindSwitch(),
         ),
       ),
     );

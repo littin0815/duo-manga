@@ -3,6 +3,7 @@ import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/global_state.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/pages/comic_source_page.dart';
@@ -21,13 +22,22 @@ class ExplorePage extends StatefulWidget {
 
 class _ExploreSwitchState extends State<ExplorePage>
     with AutomaticKeepAliveClientMixin<ExplorePage> {
-  bool novelMode = appdata.implicitData['exploreNovelMode'] == true;
+  bool get novelMode => ContentKind.novel.value;
 
-  void setNovelMode(bool v) {
-    if (v == novelMode) return;
-    setState(() => novelMode = v);
-    appdata.implicitData['exploreNovelMode'] = v;
-    appdata.writeImplicitData();
+  void _onKind() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    ContentKind.novel.addListener(_onKind);
+  }
+
+  @override
+  void dispose() {
+    ContentKind.novel.removeListener(_onKind);
+    super.dispose();
   }
 
   @override
@@ -37,18 +47,9 @@ class _ExploreSwitchState extends State<ExplorePage>
       children: [
         Padding(
           padding: EdgeInsets.fromLTRB(12, context.padding.top + 6, 12, 2),
-          child: Align(
+          child: const Align(
             alignment: Alignment.centerLeft,
-            child: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              segments: const [
-                ButtonSegment(value: false, icon: Icon(Icons.collections_bookmark_outlined), label: Text('漫畫')),
-                ButtonSegment(value: true, icon: Icon(Icons.menu_book_outlined), label: Text('小說')),
-              ],
-              selected: {novelMode},
-              onSelectionChanged: (s) => setNovelMode(s.first),
-            ),
+            child: KindSwitch(),
           ),
         ),
         Expanded(

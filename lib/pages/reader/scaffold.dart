@@ -1,6 +1,6 @@
 part of 'reader.dart';
 
-const _readerChromeAnimationDuration = Duration(milliseconds: 140);
+const _readerChromeAnimationDuration = Duration(milliseconds: 180);
 
 // Native sliders can return values just below an integer page.
 @visibleForTesting

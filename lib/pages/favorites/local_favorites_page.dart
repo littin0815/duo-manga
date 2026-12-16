@@ -1071,7 +1071,9 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage>
                 );
               }
             },
-            onLongPressedWithIndex: (c, heroID, index) {
+            // 不在多選時長按跳出選單（和其他書架一樣），多選從選單進入；
+            // 多選中長按是範圍選取。
+            onLongPressedWithIndex: !multiSelectMode ? null : (c, heroID, index) {
               setState(() {
                 if (!multiSelectMode) {
                   multiSelectMode = true;

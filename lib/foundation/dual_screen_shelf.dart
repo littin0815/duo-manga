@@ -45,10 +45,18 @@ class DualScreenShelf {
   /// 收藏分頁裡被隱藏的漫畫（跟最近閱讀分開記）。
   static const _hiddenFavSetting = 'dualShelfHiddenFav';
 
-  /// 最近閱讀（0）／收藏（1）分頁標籤連點 8 下後為 true：那個分頁隱藏的漫畫
+  /// 小說分頁裡被隱藏的套書（記套書 id）。
+  static const _hiddenNovelSetting = 'dualShelfHiddenNovel';
+
+  /// 舊版在最近閱讀「刪除紀錄」小說時只是把它藏起來；改成真的刪除紀錄後，
+  /// 把那些藏起來的小說紀錄清掉（只做一次）。
+  static const _migratedNovelDelete = 'dualShelfNovelDeleteMigrated';
+
+  /// 最近閱讀（0）／漫畫（1）／小說分頁標籤連點 8 下後為 true：那個分頁隱藏的書
   /// 暫時顯示在最上面；切到別的分頁或進閱讀頁就又藏起來。
   static bool _reveal = false;
   static bool _revealFav = false;
+  static bool _revealNovel = false;
 
   /// (分頁代號, 標題, 漫畫)
   static final _tabs = <(String, String, List<Object>)>[];
@@ -75,13 +83,47 @@ class DualScreenShelf {
   /// 隱藏清單變動時遞增（首頁的歷史和另一個螢幕的書架共用同一份清單）。
   static final hiddenChanges = ValueNotifier<int>(0);
 
-  /// 這本漫畫是否在最近閱讀裡被隱藏。
-  static bool isHidden(Comic comic) => _hidden.contains(_comicKey(comic));
+  /// 這本漫畫（或小說）是否在最近閱讀裡被隱藏。
+  static bool isHidden(Object comic) => _hidden.contains(_comicKey(comic));
 
   /// 首頁的歷史長按隱藏／取消隱藏；另一個螢幕的書架也跟著更新。
-  static void setHidden(Comic comic, bool hide) {
+  static void setHidden(Object comic, bool hide) {
     _setHidden(comic, hide);
     if (DualScreen.available && !_reading) unawaited(_refresh());
+  }
+
+  static Set<String> get _hiddenNovel => _readHidden(_hiddenNovelSetting);
+
+  /// 這套小說（或只有一本的那本）是否在小說書架上被隱藏。
+  static bool isNovelHidden(String seriesId) => _hiddenNovel.contains(seriesId);
+
+  /// 小說書架的隱藏／取消隱藏（主畫面的選單和另一個螢幕共用）。
+  static void setNovelHidden(String seriesId, bool hide) {
+    final hidden = _hiddenNovel;
+    if (hide ? !hidden.add(seriesId) : !hidden.remove(seriesId)) return;
+    appdata.settings[_hiddenNovelSetting] = hidden.toList();
+    appdata.saveData();
+    hiddenChanges.value++;
+    if (DualScreen.available && !_reading) unawaited(_refresh());
+  }
+
+  /// 舊版「刪除紀錄」藏起來的小說：改成真的刪除閱讀紀錄。
+  static Future<void> _migrateNovelDelete() async {
+    if (appdata.settings[_migratedNovelDelete] == true) return;
+    final hidden = _hidden;
+    final novelKeys = hidden.where((k) => k.startsWith('novel|')).toList();
+    if (novelKeys.isNotEmpty) {
+      await NovelManager().ensureInit();
+      for (final k in novelKeys) {
+        final book = NovelManager().findBook(k.substring(6));
+        if (book != null) NovelManager().forgetRead(book);
+        hidden.remove(k);
+      }
+      appdata.settings[_hiddenSetting] = hidden.toList();
+      hiddenChanges.value++;
+    }
+    appdata.settings[_migratedNovelDelete] = true;
+    appdata.saveData();
   }
 
   /// 每次重新整理書架就遞增；舊的封面載入發現自己被取代就停下來。
@@ -102,6 +144,11 @@ class DualScreenShelf {
     await DualScreen.open();
     // 書架跟著裝置平常的方向，不套用閱讀頁的旋轉
     await DualScreen.setUserTurns(0);
+    try {
+      await _migrateNovelDelete();
+    } catch (e) {
+      Log.error('DualScreenShelf', 'Failed to migrate novel deletes: $e');
+    }
     await _refresh();
   }
 
@@ -110,6 +157,7 @@ class DualScreenShelf {
     _reading = true;
     _reveal = false;
     _revealFav = false;
+    _revealNovel = false;
     _generation++;
     _refreshTimer?.cancel();
   }
@@ -299,13 +347,19 @@ class DualScreenShelf {
       ))
       ..add((
         favId,
-        folder ?? '收藏',
+        '漫畫',
         shownFav.take(_maxItems).toList(),
       ));
 
     try {
       await NovelManager().ensureInit();
-      _novels = NovelManager().allSeries().take(_maxItems).toList();
+      // 隱藏的拿掉；連點 8 下小說分頁時放在最上面
+      final all = NovelManager().allSeries();
+      final hiddenNovel = _hiddenNovel;
+      _novels = [
+        if (_revealNovel) ...all.where((s) => hiddenNovel.contains(s.id)),
+        ...all.where((s) => !hiddenNovel.contains(s.id)),
+      ].take(_maxItems).toList();
     } catch (e) {
       _novels = const [];
       Log.error('DualScreenShelf', 'Failed to load novels: $e');
@@ -341,17 +395,21 @@ class DualScreenShelf {
         {
           'title': '小說',
           'kind': 'novel',
-          'empty': '還沒有小說\n在「本地」頁切到「小說」匯入',
+          'empty': '還沒有小說\n在「本機」頁切到「小說」匯入',
           'items': [
             for (final s in _novels)
-              s.isSingle
-                  ? {..._novelItem(s.books.first), 'id': s.id}
-                  : {
-                      'id': s.id,
-                      'title': s.title,
-                      'subtitle': '${s.books.length} 本',
-                      'books': [for (final b in s.books) _novelItem(b)],
-                    },
+              {
+                if (s.isSingle) ...{
+                  ..._novelItem(s.books.first),
+                  'id': s.id,
+                } else ...{
+                  'id': s.id,
+                  'title': s.title,
+                  'subtitle': '${s.books.length} 本',
+                  'books': [for (final b in s.books) _novelItem(b)],
+                },
+                if (_hiddenNovel.contains(s.id)) 'hidden': true,
+              },
           ],
         },
       ],
@@ -422,8 +480,20 @@ class DualScreenShelf {
         if (index < 0 || index >= _novels.length || to < 0 || to >= _novels.length || to == index) return;
         NovelManager().moveBooks(_novels[index].books, _novels[to].id);
       case 'shelfMove' when arg('dx') == _novelTab:
-        // 小說分頁拖曳換位（_novels 和書櫃的順序一樣，只是可能少了後面的）
-        NovelManager().moveSeries(arg('dy'), arg('to'));
+        // 小說分頁拖曳換位：另一個螢幕的位置可能少了隱藏的，換算成整個書櫃的位置
+        final from = arg('dy'), to = arg('to');
+        if (from < 0 || from >= _novels.length || to < 0 || to >= _novels.length) return;
+        final ids = [for (final s in NovelManager().allSeries()) s.id];
+        final a = ids.indexOf(_novels[from].id), b = ids.indexOf(_novels[to].id);
+        if (a < 0 || b < 0) return;
+        final moved = _novels.removeAt(from);
+        _novels.insert(to, moved);
+        NovelManager().moveSeries(a, b);
+      case 'shelfNovelHide':
+        // 小說分頁第 dy 套：hide 為 true 隱藏，false 取消隱藏
+        final index = arg('dy');
+        if (index < 0 || index >= _novels.length) return;
+        setNovelHidden(_novels[index].id, args['hide'] == true);
       case 'shelfExpand':
         unawaited(_sendSeriesCovers(arg('dy')));
       case 'shelfOpen':
@@ -450,8 +520,10 @@ class DualScreenShelf {
         if (index < 0 || index >= comics.length) return;
         final comic = comics[index];
         if (comic is Novel) {
-          // 小說沒有閱讀紀錄可刪：從最近閱讀藏起來
-          _setHidden(comic, true);
+          // 小說：刪除閱讀紀錄（進度歸零，書還在書架上）
+          _setHidden(comic, false);
+          final book = NovelManager().findBook(comic.id) ?? comic;
+          NovelManager().forgetRead(book);
           unawaited(_refresh());
           return;
         }
@@ -467,17 +539,20 @@ class DualScreenShelf {
         _setHidden(comic, false);
         unawaited(_refresh());
       case 'shelfReveal':
-        // dx：0 最近閱讀、1 收藏
-        if (arg('dx') == 1) {
+        // dx：0 最近閱讀、1 漫畫、小說分頁
+        if (arg('dx') == _novelTab) {
+          _revealNovel = true;
+        } else if (arg('dx') == 1) {
           _revealFav = true;
         } else {
           _reveal = true;
         }
         unawaited(_refresh());
       case 'shelfConceal':
-        if (!_reveal && !_revealFav) return;
+        if (!_reveal && !_revealFav && !_revealNovel) return;
         _reveal = false;
         _revealFav = false;
+        _revealNovel = false;
         unawaited(_refresh());
       case 'shelfFolder':
         // dx 是資料夾在清單裡的位置，-1 是全部

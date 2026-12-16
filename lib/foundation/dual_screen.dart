@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:venera/components/page_curl.dart';
+import 'package:venera/components/reorder_slide.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/log.dart';
@@ -548,7 +549,7 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
   void _startFlip(Map flip, ui.Image? old) {
     _endFlip();
     if (old == null) return;
-    final ms = (flip['duration'] as num?)?.toInt() ?? 640;
+    final ms = (flip['duration'] as num?)?.toInt() ?? 440;
     final c = AnimationController(
       vsync: this,
       duration: Duration(milliseconds: ms.clamp(100, 3000)),
@@ -571,9 +572,13 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
   /// 展開／收合套書的動畫；值 0 是書架、1 是套書裡的每一本。
   late final AnimationController _expand = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 720),
-    reverseDuration: const Duration(milliseconds: 420),
+    duration: const Duration(milliseconds: 380),
+    reverseDuration: const Duration(milliseconds: 260),
   );
+
+  /// 系統開了「移除動畫」：展開、收合直接跳到結果。
+  bool get _reduceMotion => WidgetsBinding
+      .instance.platformDispatcher.accessibilityFeatures.disableAnimations;
 
   /// 被點的套書封面原本在書架上的位置（動畫的起點）。
   Rect? _expandFrom;
@@ -1233,6 +1238,24 @@ extension on _DualScreenSecondaryAppState {
     return (count, childW, childW / aspect);
   }
 
+  /// 第幾格的左上角（被擠開的格子滑動用）。
+  Offset _slot(int index, {bool novel = false}) {
+    final key = novel ? _novelGridKey : _shelfGridKey;
+    final box = key.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return Offset.zero;
+    return gridSlot(
+      index: index,
+      width: box.size.width,
+      maxExtent: _maxExtent,
+      crossGap: _spacing,
+      mainGap: novel ? _spacing + 6 : _spacing,
+      aspect: novel ? _novelAspect : _aspect,
+      padLeft: _pad.left,
+      padRight: _pad.right,
+      padTop: _pad.top,
+    );
+  }
+
   /// 手指在格子區的哪一格（拖曳時用）。小說分頁的格子比例、行距不一樣。
   int? _gridIndexAt(Offset global, int length, {bool novel = false}) {
     final key = novel ? _novelGridKey : _shelfGridKey;
@@ -1284,11 +1307,25 @@ extension on _DualScreenSecondaryAppState {
         _expand.value = 0;
       }
       if (t != _shelfTab) {
+        _tabTaps = 1;
+        _lastTabTap = now;
+        // 切到別的分頁：之前連點 8 下顯示出來的隱藏書又藏起來
+        _sendGesture('shelfConceal', 0, 0);
         setState(() {
           _shelfTab = t;
           _dragFrom = _dragIndex = null;
           _menuIndex = null;
         });
+      } else {
+        // 在小說分頁連點 8 下：顯示隱藏的小說
+        _tabTaps = now.difference(_lastTabTap) < const Duration(milliseconds: 700)
+            ? _tabTaps + 1
+            : 1;
+        _lastTabTap = now;
+        if (_tabTaps >= 8) {
+          _tabTaps = 0;
+          _sendGesture('shelfReveal', t.toDouble(), 0);
+        }
       }
       return;
     }
@@ -1435,7 +1472,13 @@ extension on _DualScreenSecondaryAppState {
                   ] else if (_isNovelTab) ...[
                     // 小說分頁：加入其他套書；刪除這本（或整套），要再確認一次
                     if (!_menuConfirmDelete) ...[
-                      button(item.books != null ? '整套併入其他套書' : '加入其他套書', const Color(0xFFFF7A59),
+                      button(item.hidden ? '取消隱藏' : '隱藏', const Color(0xFFFF7A59), () {
+                        setState(() => _menuIndex = null);
+                        _sendGesture('shelfNovelHide', _shelfTab.toDouble(), index.toDouble(),
+                            {'hide': !item.hidden});
+                      }),
+                      const SizedBox(height: 8),
+                      button(item.books != null ? '整套併入其他套書' : '加入其他套書', const Color(0x22FFFFFF),
                           () => setState(() => _menuPickSeries = true)),
                       const SizedBox(height: 8),
                     ],
@@ -1529,7 +1572,11 @@ extension on _DualScreenSecondaryAppState {
       _expandFrom = from;
       _openSeriesId = item.id;
     });
-    _expand.forward(from: 0);
+    if (_reduceMotion) {
+      _expand.value = 1;
+    } else {
+      _expand.forward(from: 0);
+    }
     _sendGesture('shelfExpand', _shelfTab.toDouble(), i.toDouble());
   }
 
@@ -1543,6 +1590,13 @@ extension on _DualScreenSecondaryAppState {
       if (coverBox is RenderBox && stackBox is RenderBox && coverBox.attached) {
         _expandFrom = coverBox.localToGlobal(Offset.zero, ancestor: stackBox) & coverBox.size;
       }
+    }
+    if (_reduceMotion) {
+      setState(() {
+        _expand.value = 0;
+        _openSeriesId = null;
+      });
+      return;
     }
     _expand.reverse().whenCompleteOrCancel(() {
       if (mounted && _expand.value == 0) setState(() => _openSeriesId = null);
@@ -1702,10 +1756,18 @@ extension on _DualScreenSecondaryAppState {
             // 拖曳中不要讓格子跟著捲
             physics: _dragIndex != null ? const NeverScrollableScrollPhysics() : null,
             itemCount: items.length,
+            findChildIndexCallback: (key) {
+              final j = items.indexWhere((e) => ObjectKey(e) == key);
+              return j < 0 ? null : j;
+            },
             itemBuilder: (context, i) {
               final dragging = _dragIndex == i;
               // 長按不動：選單（加入套書、刪除）；長按拖曳：換位置
-              return GestureDetector(
+              return ReorderSlide(
+                key: ObjectKey(items[i]),
+                index: i,
+                slot: (j) => _slot(j, novel: true),
+                child: PressScale(child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onLongPressStart: (_) => setState(() {
                   _dragFrom = i;
@@ -1737,7 +1799,11 @@ extension on _DualScreenSecondaryAppState {
                   scale: dragging ? 1.08 : 1.0,
                   duration: const Duration(milliseconds: 120),
                   child: Opacity(
-                    opacity: _dragIndex != null && !dragging ? 0.75 : 1.0,
+                    opacity: items[i].hidden
+                        ? 0.45
+                        : _dragIndex != null && !dragging
+                            ? 0.75
+                            : 1.0,
                     child: _novelTile(
                       items[i],
                       () => _openNovelItem(tab, i),
@@ -1745,7 +1811,7 @@ extension on _DualScreenSecondaryAppState {
                     ),
                   ),
                 ),
-              );
+              )));
             },
           ),
         ),
@@ -1831,7 +1897,7 @@ extension on _DualScreenSecondaryAppState {
               itemCount: books.length,
               itemBuilder: (context, i) {
                 final delay = 0.4 + math.min(i, 10) * 0.035;
-                final t = Curves.easeOutBack
+                final t = Curves.easeOutCubic
                     .transform(((v - delay) / 0.3).clamp(0.0, 1.0));
                 final o = ((v - delay) / 0.3).clamp(0.0, 1.0);
                 return Opacity(
@@ -1968,7 +2034,7 @@ extension on _DualScreenSecondaryAppState {
               : items.isEmpty
               ? Center(
                   child: Text(
-                    _shelfTab == 0 ? '還沒有閱讀紀錄' : '還沒有收藏',
+                    _shelfTab == 0 ? '還沒有閱讀紀錄' : '還沒有收藏的漫畫',
                     style: const TextStyle(color: subColor, fontSize: 15),
                   ),
                 )
@@ -1987,10 +2053,18 @@ extension on _DualScreenSecondaryAppState {
                     childAspectRatio: _aspect,
                   ),
                   itemCount: items.length,
+                  findChildIndexCallback: (key) {
+                    final j = items.indexWhere((e) => ObjectKey(e) == key);
+                    return j < 0 ? null : j;
+                  },
                   itemBuilder: (context, i) {
                     final item = items[i];
                     final dragging = _dragIndex == i;
-                    return GestureDetector(
+                    return ReorderSlide(
+                      key: ObjectKey(item),
+                      index: i,
+                      slot: (j) => _slot(j),
+                      child: PressScale(child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () => _sendGesture(
                           'shelfOpen', _shelfTab.toDouble(), i.toDouble()),
@@ -2083,7 +2157,7 @@ extension on _DualScreenSecondaryAppState {
                           ),
                         ),
                       ),
-                    );
+                    )));
                   },
                 ),
         ),

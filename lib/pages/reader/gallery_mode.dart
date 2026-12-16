@@ -1237,7 +1237,7 @@ class _GalleryModeState extends State<_GalleryMode>
   final _curlKey = GlobalKey();
   late final AnimationController _curl = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 520),
+    duration: const Duration(milliseconds: 360),
   );
   ui.Image? _curlFront;
   ui.Image? _curlUnder;
@@ -1247,7 +1247,7 @@ class _GalleryModeState extends State<_GalleryMode>
   bool get _bookTurn => !reader.dualSpanActive;
 
   // 跨兩屏翻頁：紙繞著兩屏之間的轉軸從一個螢幕翻到另一個螢幕
-  static const _flipDuration = Duration(milliseconds: 640);
+  static const _flipDuration = Duration(milliseconds: 440);
   bool _flipCross = false;
   bool _flipForward = true;
   Map<String, Object?>? _pendingFlip;

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/export_tasks.dart';
 import 'package:venera/foundation/local.dart';
@@ -101,18 +102,16 @@ class _LocalComicsPageState extends State<LocalComicsPage>
 
   late TabController _tabController;
 
-  /// 「本地」頁上方切換到小說（記住上次選的）。
-  bool _novel = appdata.settings['localPageNovel'] == true;
+  /// 「本機」頁顯示小說：跟著全 App 的「漫畫／小說」切換。
+  bool get _novel => ContentKind.novel.value;
 
-  void _switchKind(bool novel) {
-    if (novel == _novel) return;
-    setState(() => _novel = novel);
-    appdata.settings['localPageNovel'] = novel;
-    appdata.saveData();
+  void _onKind() {
+    if (mounted) setState(() {});
   }
 
   @override
   void initState() {
+    ContentKind.novel.addListener(_onKind);
     sortType = LocalManager().sortType;
     comics = _collectComics();
     LocalManager().addListener(update);
@@ -124,6 +123,7 @@ class _LocalComicsPageState extends State<LocalComicsPage>
 
   @override
   void dispose() {
+    ContentKind.novel.removeListener(_onKind);
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     LocalManager().removeListener(update);
@@ -277,7 +277,7 @@ class _LocalComicsPageState extends State<LocalComicsPage>
 
   @override
   Widget build(BuildContext context) {
-    if (_novel) return NovelShelfPage(onSwitchKind: _switchKind);
+    if (_novel) return const NovelShelfPage();
     List<Widget> selectActions = [
       IconButton(
           icon: const Icon(Icons.select_all),
@@ -365,7 +365,7 @@ class _LocalComicsPageState extends State<LocalComicsPage>
                   ? Text(selectedItems.length.toString())
                   : Align(
                       alignment: Alignment.centerLeft,
-                      child: LocalKindSwitch(novel: false, onChanged: _switchKind),
+                      child: const KindSwitch(),
                     ),
               actions: multiSelectMode ? selectActions : normalActions,
             )
@@ -426,13 +426,8 @@ class _LocalComicsPageState extends State<LocalComicsPage>
             enableHero: false,
             hideBlocked: false,
             selections: selectedItems,
+            // 長按和其他書架一樣跳出選單；多選從選單裡的「多選」進入
             enableContextMenu: !multiSelectMode,
-            onLongPressed: (c, heroID) {
-              setState(() {
-                multiSelectMode = true;
-                selectedItems[c as LocalComic] = true;
-              });
-            },
             onTap: (c, heroID) {
               if (multiSelectMode) {
                 toggleSelect(c as LocalComic);

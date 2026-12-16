@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/native_diagnostics.dart';
@@ -283,8 +284,19 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       brightness: brightness,
       tones: FlexTones.vividBackground(brightness),
     );
+    // 漫畫、小說各一種圖標顏色（只改圖標，底色不變）
+    final icon = ContentKind.iconColor(colors);
     return ThemeData(
       colorScheme: colors,
+      iconTheme: IconThemeData(color: icon),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(foregroundColor: icon),
+      ),
+      appBarTheme: AppBarTheme(
+        iconTheme: IconThemeData(color: icon),
+        actionsIconTheme: IconThemeData(color: icon),
+      ),
+      listTileTheme: ListTileThemeData(iconColor: icon),
       // 用手把十字鍵移動時，看得出焦點在哪個按鈕上
       focusColor: colors.primary.withValues(alpha: 0.28),
       sliderTheme: appSliderTheme(colors),
@@ -313,6 +325,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ContentKind.novel,
+      builder: (context, _, __) => _buildApp(context),
+    );
+  }
+
+  Widget _buildApp(BuildContext context) {
     return DynamicColorBuilder(builder: (light, dark) {
       Color? primary, secondary, tertiary;
       if (appdata.settings['color'] != 'system' ||

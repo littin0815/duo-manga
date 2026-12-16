@@ -1350,6 +1350,11 @@ abstract mixin class _ReaderLocation {
   void update();
 
   bool enablePageAnimation(String cid, ComicType type) {
+    // 系統開了「移除動畫」：翻頁直接跳過去
+    if (WidgetsBinding
+        .instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
+      return false;
+    }
     return appdata.settings.getReaderSetting(
       cid,
       type.sourceKey,
