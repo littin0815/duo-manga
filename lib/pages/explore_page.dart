@@ -6,19 +6,77 @@ import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/global_state.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/pages/comic_source_page.dart';
+import 'package:venera/pages/novel/novel_explore_page.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/ext.dart';
 import 'package:venera/utils/translations.dart';
 
+/// 主畫面的「探索」：上面切換漫畫（漫畫源的探索頁）或小說（書源的發現）。
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key});
 
   @override
-  State<ExplorePage> createState() => _ExplorePageState();
+  State<ExplorePage> createState() => _ExploreSwitchState();
 }
 
-class _ExplorePageState extends State<ExplorePage>
-    with TickerProviderStateMixin, AutomaticKeepAliveClientMixin<ExplorePage> {
+class _ExploreSwitchState extends State<ExplorePage>
+    with AutomaticKeepAliveClientMixin<ExplorePage> {
+  bool novelMode = appdata.implicitData['exploreNovelMode'] == true;
+
+  void setNovelMode(bool v) {
+    if (v == novelMode) return;
+    setState(() => novelMode = v);
+    appdata.implicitData['exploreNovelMode'] = v;
+    appdata.writeImplicitData();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Column(
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(12, context.padding.top + 6, 12, 2),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: const [
+                ButtonSegment(value: false, icon: Icon(Icons.collections_bookmark_outlined), label: Text('漫畫')),
+                ButtonSegment(value: true, icon: Icon(Icons.menu_book_outlined), label: Text('小說')),
+              ],
+              selected: {novelMode},
+              onSelectionChanged: (s) => setNovelMode(s.first),
+            ),
+          ),
+        ),
+        Expanded(
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: true,
+            child: novelMode
+                ? const NovelExplorePage(key: PageStorageKey('novel_explore'))
+                : const _ComicExplorePage(key: PageStorageKey('comic_explore')),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  bool get wantKeepAlive => true;
+}
+
+class _ComicExplorePage extends StatefulWidget {
+  const _ComicExplorePage({super.key});
+
+  @override
+  State<_ComicExplorePage> createState() => _ExplorePageState();
+}
+
+class _ExplorePageState extends State<_ComicExplorePage>
+    with TickerProviderStateMixin, AutomaticKeepAliveClientMixin<_ComicExplorePage> {
   late TabController controller;
 
   bool showFB = true;

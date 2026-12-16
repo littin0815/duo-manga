@@ -621,11 +621,16 @@ class _DualScreenSecondaryAppState extends State<DualScreenSecondaryApp>
   /// 長按選單按了「刪除紀錄」，正在問要不要確定刪除。
   bool _menuConfirmDelete = false;
 
+  /// 小說長按選單按了「加入其他套書」，正在選要加入哪一套。
+  bool _menuPickSeries = false;
+
   /// 最近閱讀分頁標籤的連點次數（連點 8 下顯示隱藏的漫畫）。
   int _tabTaps = 0;
   DateTime _lastTabTap = DateTime(0);
   final _shelfScroll = ScrollController();
   final _shelfGridKey = GlobalKey();
+  final _novelScroll = ScrollController();
+  final _novelGridKey = GlobalKey();
 
   /// 連續捲動模式：已經收到的圖，和目前每張圖的位置；null 是不在連續捲動模式。
   final _scrollImages = <String, ui.Image>{};
@@ -1218,34 +1223,38 @@ extension on _DualScreenSecondaryAppState {
   static const _maxExtent = 112.0;
   static const _spacing = 10.0;
   static const _aspect = 0.56;
+  static const _novelAspect = 0.52;
 
   /// 格子的欄數和每格大小（和 GridView 的 MaxCrossAxisExtent 算法一樣）。
-  (int, double, double) _gridMetrics(double width) {
+  (int, double, double) _gridMetrics(double width, {double aspect = _aspect}) {
     final cross = (width - _pad.horizontal).clamp(1.0, double.infinity);
     final count = (cross / (_maxExtent + _spacing)).ceil().clamp(1, 1000);
     final childW = (cross - _spacing * (count - 1)) / count;
-    return (count, childW, childW / _aspect);
+    return (count, childW, childW / aspect);
   }
 
-  /// 手指在格子區的哪一格（拖曳時用）。
-  int? _gridIndexAt(Offset global, int length) {
-    final box = _shelfGridKey.currentContext?.findRenderObject() as RenderBox?;
+  /// 手指在格子區的哪一格（拖曳時用）。小說分頁的格子比例、行距不一樣。
+  int? _gridIndexAt(Offset global, int length, {bool novel = false}) {
+    final key = novel ? _novelGridKey : _shelfGridKey;
+    final scroll = novel ? _novelScroll : _shelfScroll;
+    final box = key.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || length == 0) return null;
     final p = box.globalToLocal(global);
-    final (count, w, h) = _gridMetrics(box.size.width);
+    final (count, w, h) = _gridMetrics(box.size.width, aspect: novel ? _novelAspect : _aspect);
+    final rowGap = novel ? _spacing + 6 : _spacing;
     // 太靠近上下邊緣就順便捲動
-    if (_shelfScroll.hasClients) {
-      final pos = _shelfScroll.position;
+    if (scroll.hasClients) {
+      final pos = scroll.position;
       double? jump;
       if (p.dy < 36) jump = pos.pixels - 12;
       if (p.dy > box.size.height - 36) jump = pos.pixels + 12;
       if (jump != null) {
-        _shelfScroll.jumpTo(jump.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+        scroll.jumpTo(jump.clamp(pos.minScrollExtent, pos.maxScrollExtent));
       }
     }
-    final offset = _shelfScroll.hasClients ? _shelfScroll.offset : 0.0;
+    final offset = scroll.hasClients ? scroll.offset : 0.0;
     final col = ((p.dx - _pad.left) / (w + _spacing)).floor().clamp(0, count - 1);
-    final row = ((p.dy - _pad.top + offset) / (h + _spacing)).floor();
+    final row = ((p.dy - _pad.top + offset) / (h + rowGap)).floor();
     if (row < 0) return 0;
     return (row * count + col).clamp(0, length - 1);
   }
@@ -1308,7 +1317,7 @@ extension on _DualScreenSecondaryAppState {
 
   /// 最近閱讀、收藏長按（沒拖曳）跳出的選單：隱藏／取消隱藏；
   /// 最近閱讀另外有刪除紀錄（要再確認一次）。
-  Widget _buildShelfMenu(_ShelfItem item, int index) {
+  Widget _buildShelfMenu(_ShelfItem item, int index, List<_ShelfItem> items) {
     const textColor = Color(0xFFEDE7F6);
     Widget button(String text, Color color, VoidCallback onTap) {
       return GestureDetector(
@@ -1360,7 +1369,93 @@ extension on _DualScreenSecondaryAppState {
                     style: const TextStyle(color: textColor, fontSize: 15),
                   ),
                   const SizedBox(height: 14),
-                  if (_menuConfirmDelete) ...[
+                  if (_isNovelTab && _menuPickSeries) ...[
+                    // 小說分頁：選要加入哪一套
+                    Text(
+                      item.books != null ? '把這 ${item.books!.length} 本加入哪一套？' : '把這本加入哪一套？',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: textColor, fontSize: 14),
+                    ),
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 240),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final (i, t) in [
+                            for (var i = 0; i < items.length; i++)
+                              if (i != index) (i, items[i]),
+                          ]..sort((a, b) {
+                              // 真的套書在前面
+                              final r = (a.$2.books == null ? 1 : 0).compareTo(b.$2.books == null ? 1 : 0);
+                              return r != 0 ? r : a.$2.title.compareTo(b.$2.title);
+                            }))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  setState(() {
+                                    _menuIndex = null;
+                                    _menuPickSeries = false;
+                                  });
+                                  _sendGesture('shelfNovelJoin', _shelfTab.toDouble(), index.toDouble(),
+                                      {'to': i});
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x22FFFFFF),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          t.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(color: textColor, fontSize: 14),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        t.books != null ? '${t.books!.length} 本' : '單本',
+                                        style: const TextStyle(color: Color(0x99EDE7F6), fontSize: 12),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ] else if (_isNovelTab) ...[
+                    // 小說分頁：加入其他套書；刪除這本（或整套），要再確認一次
+                    if (!_menuConfirmDelete) ...[
+                      button(item.books != null ? '整套併入其他套書' : '加入其他套書', const Color(0xFFFF7A59),
+                          () => setState(() => _menuPickSeries = true)),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_menuConfirmDelete) ...[
+                      Text(
+                        item.books != null
+                            ? '確定要刪除整套 ${item.books!.length} 本嗎？\n會刪掉 App 裡的檔案和閱讀進度。'
+                            : '確定要刪除這本嗎？\n會刪掉 App 裡的檔案和閱讀進度。',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: textColor, fontSize: 14),
+                      ),
+                      const SizedBox(height: 12),
+                      button('刪除', const Color(0xFFD9443A), () {
+                        setState(() => _menuIndex = null);
+                        _sendGesture('shelfNovelDelete', _shelfTab.toDouble(), index.toDouble());
+                      }),
+                    ] else
+                      button(item.books != null ? '刪除整套' : '刪除這本', const Color(0x55D9443A),
+                          () => setState(() => _menuConfirmDelete = true)),
+                  ] else if (_menuConfirmDelete) ...[
                     const Text(
                       '確定要刪除這本的閱讀紀錄嗎？',
                       textAlign: TextAlign.center,
@@ -1406,6 +1501,8 @@ extension on _DualScreenSecondaryAppState {
   static const _headerRect = Rect.fromLTWH(14, 6, 60, 86);
 
   int get _novelTabIndex => _shelf?.indexWhere((t) => t.novel) ?? -1;
+
+  bool get _isNovelTab => _novelTabIndex >= 0 && _shelfTab == _novelTabIndex;
 
   void _requestSeriesCovers() {
     final id = _openSeriesId;
@@ -1482,7 +1579,7 @@ extension on _DualScreenSecondaryAppState {
     );
   }
 
-  Widget _novelTile(_ShelfItem item, VoidCallback onTap, {Key? coverKey}) {
+  Widget _novelTile(_ShelfItem item, VoidCallback onTap, {Key? coverKey, VoidCallback? onLongPress}) {
     const textColor = Color(0xFFEDE7F6);
     const subColor = Color(0xFF9E97AD);
     const accent = Color(0xFFFF7A59);
@@ -1490,6 +1587,7 @@ extension on _DualScreenSecondaryAppState {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1597,14 +1695,58 @@ extension on _DualScreenSecondaryAppState {
             );
           },
           child: GridView.builder(
+            key: _novelGridKey,
+            controller: _novelScroll,
             padding: _pad,
             gridDelegate: delegate,
+            // 拖曳中不要讓格子跟著捲
+            physics: _dragIndex != null ? const NeverScrollableScrollPhysics() : null,
             itemCount: items.length,
-            itemBuilder: (context, i) => _novelTile(
-              items[i],
-              () => _openNovelItem(tab, i),
-              coverKey: GlobalObjectKey('novelcover:$i'),
-            ),
+            itemBuilder: (context, i) {
+              final dragging = _dragIndex == i;
+              // 長按不動：選單（加入套書、刪除）；長按拖曳：換位置
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPressStart: (_) => setState(() {
+                  _dragFrom = i;
+                  _dragIndex = i;
+                  _dragMoved = false;
+                }),
+                onLongPressMoveUpdate: (d) {
+                  if (d.offsetFromOrigin.distance > 12) _dragMoved = true;
+                  if (!_dragMoved) return;
+                  final target = _gridIndexAt(d.globalPosition, items.length, novel: true);
+                  if (target != null) _dragTo(items, target);
+                },
+                onLongPressEnd: (_) {
+                  if (!_dragMoved) {
+                    setState(() {
+                      _menuConfirmDelete = false;
+                      _menuPickSeries = false;
+                      _menuIndex = _dragIndex;
+                      _dragFrom = _dragIndex = null;
+                    });
+                    return;
+                  }
+                  _endDrag();
+                },
+                onLongPressCancel: () {
+                  if (_dragIndex != null) _endDrag();
+                },
+                child: AnimatedScale(
+                  scale: dragging ? 1.08 : 1.0,
+                  duration: const Duration(milliseconds: 120),
+                  child: Opacity(
+                    opacity: _dragIndex != null && !dragging ? 0.75 : 1.0,
+                    child: _novelTile(
+                      items[i],
+                      () => _openNovelItem(tab, i),
+                      coverKey: GlobalObjectKey('novelcover:$i'),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
         if (openIndex >= 0)
@@ -1777,7 +1919,7 @@ extension on _DualScreenSecondaryAppState {
       children: [
         _buildShelfBody(shelf),
         if (menu != null && menu < items.length)
-          _buildShelfMenu(items[menu], menu),
+          _buildShelfMenu(items[menu], menu, items),
       ],
     );
   }
@@ -1870,6 +2012,7 @@ extension on _DualScreenSecondaryAppState {
                         if (!_dragMoved && _shelfTab <= 1) {
                           setState(() {
                             _menuConfirmDelete = false;
+                            _menuPickSeries = false;
                             _menuIndex = _dragIndex;
                             _dragFrom = _dragIndex = null;
                           });

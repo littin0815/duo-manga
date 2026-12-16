@@ -97,12 +97,16 @@ class GlyphOp extends PageOp {
   final bool bold;
 }
 
-/// 插圖：整頁。
+/// 插圖：整頁，或放在 [rect] 裡（同一頁上面已經有標題之類的字）。
 class ImageOp extends PageOp {
-  ImageOp(this.path);
+  ImageOp(this.path, [this.rect]);
 
   final String path;
+  final Rect? rect;
 }
+
+/// 頁面上已經有字、剩下的空間至少占這麼多時，插圖直接放在剩下的空間，不另起一頁。
+const _imageShareRatio = 0.6;
 
 class NovelPage {
   NovelPage(this.start);
@@ -113,9 +117,12 @@ class NovelPage {
 
   bool get isEmpty => ops.isEmpty;
 
-  String? get image => ops.length == 1 && ops.first is ImageOp
-      ? (ops.first as ImageOp).path
-      : null;
+  String? get image {
+    for (final op in ops) {
+      if (op is ImageOp) return op.path;
+    }
+    return null;
+  }
 }
 
 /// 一段內容排好的結果。
@@ -181,12 +188,13 @@ class _Horizontal {
 
   late NovelPage page;
   late Rect area;
+  late Size size;
   double y = 0;
 
   void newPage(int start) {
     page = NovelPage(start);
     pages.add(page);
-    final size = sizes[(pages.length - 1) % sizes.length];
+    size = sizes[(pages.length - 1) % sizes.length];
     area = style.margin.deflateRect(Offset.zero & size);
     y = 0;
   }
@@ -199,8 +207,16 @@ class _Horizontal {
       final start = offsets[i];
       switch (b) {
         case ImageBlock(:final path):
-          if (!page.isEmpty) newPage(start);
-          page.ops.add(ImageOp(path));
+          if (!page.isEmpty &&
+              page.image == null &&
+              area.height - y >= area.height * _imageShareRatio) {
+            // 上面只有標題（或一點點字）：圖放在剩下的空間
+            page.ops.add(ImageOp(
+                path, Rect.fromLTRB(8, area.top + y, size.width - 8, size.height - 8)));
+          } else {
+            if (!page.isEmpty) newPage(start);
+            page.ops.add(ImageOp(path));
+          }
           newPage(start + 1);
         case HeadingBlock(:final text):
           if (!page.isEmpty) y += style.fontSize * 1.2;
@@ -296,12 +312,14 @@ class _Vertical {
 
   final _measure = <String, double>{};
 
+  late Size size;
+
   void newPage(int start) {
     page = NovelPage(start);
     pages.add(page);
-    final size = sizes[(pages.length - 1) % sizes.length];
+    size = sizes[(pages.length - 1) % sizes.length];
     area = style.margin.deflateRect(Offset.zero & size);
-    cell = style.fontSize * 1.04;
+    cell =style.fontSize * 1.04;
     colW = style.fontSize * style.lineHeight;
     rows = math.max(4, (area.height / cell).floor());
     cols = math.max(2, (area.width / colW).floor());
@@ -330,8 +348,20 @@ class _Vertical {
       final start = offsets[i];
       switch (b) {
         case ImageBlock(:final path):
-          if (!page.isEmpty) newPage(start);
-          page.ops.add(ImageOp(path));
+          final used = (col + (colUsed ? 1 : 0)) * colW;
+          if (!page.isEmpty &&
+              page.image == null &&
+              area.width - used >= area.width * _imageShareRatio) {
+            // 前面只有標題（或一點點字）：圖放在剩下的欄位
+            page.ops.add(ImageOp(
+                path,
+                style.columnsLtr
+                    ? Rect.fromLTRB(area.left + used, 8, size.width - 8, size.height - 8)
+                    : Rect.fromLTRB(8, 8, area.right - used, size.height - 8)));
+          } else {
+            if (!page.isEmpty) newPage(start);
+            page.ops.add(ImageOp(path));
+          }
           newPage(start + 1);
         case HeadingBlock(:final text):
           if (!page.isEmpty) {
@@ -519,7 +549,7 @@ class NovelPainter {
           }
         case ImageOp():
           final img = images[op.path];
-          final area = const EdgeInsets.all(8).deflateRect(Offset.zero & size);
+          final area = op.rect ?? const EdgeInsets.all(8).deflateRect(Offset.zero & size);
           if (img == null) {
             final tp = TextPainter(
               text: TextSpan(text: '插圖載入中…', style: TextStyle(color: style.subColor, fontSize: 14)),

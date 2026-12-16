@@ -6,7 +6,10 @@ library;
 
 enum NovelFormat {
   txt,
-  epub;
+  epub,
+
+  /// 從書源線上讀的書：每段是一章，ref 是章節網址，內容抓下來後快取在書的資料夾。
+  online;
 
   static NovelFormat fromName(String name) =>
       NovelFormat.values.firstWhere((f) => f.name == name, orElse: () => txt);

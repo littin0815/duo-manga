@@ -411,6 +411,19 @@ class DualScreenShelf {
         if (sub < 0 || sub >= books.length) return;
         final book = NovelManager().findBook(books[sub].id) ?? books[sub];
         _openNovel(book);
+      case 'shelfNovelDelete':
+        // 小說分頁第 dy 套（或只有一本的那本）長按刪除
+        final index = arg('dy');
+        if (index < 0 || index >= _novels.length) return;
+        unawaited(NovelManager().deleteSeries(_novels[index]));
+      case 'shelfNovelJoin':
+        // 小說分頁第 dy 套（或那一本）整個併到第 to 套
+        final index = arg('dy'), to = arg('to');
+        if (index < 0 || index >= _novels.length || to < 0 || to >= _novels.length || to == index) return;
+        NovelManager().moveBooks(_novels[index].books, _novels[to].id);
+      case 'shelfMove' when arg('dx') == _novelTab:
+        // 小說分頁拖曳換位（_novels 和書櫃的順序一樣，只是可能少了後面的）
+        NovelManager().moveSeries(arg('dy'), arg('to'));
       case 'shelfExpand':
         unawaited(_sendSeriesCovers(arg('dy')));
       case 'shelfOpen':

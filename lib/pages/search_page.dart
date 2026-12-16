@@ -8,7 +8,10 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/global_state.dart';
+import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/pages/aggregated_search_page.dart';
+import 'package:venera/pages/novel/novel_search_page.dart';
+import 'package:venera/pages/novel/novel_source_page.dart';
 import 'package:venera/pages/search_result_page.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/app_links.dart';
@@ -46,7 +49,28 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {});
   }
 
+  /// 搜尋小說（書源）還是漫畫；記在 implicitData，下次打開沿用。
+  bool novelMode = appdata.implicitData['searchNovelMode'] == true;
+
+  void setNovelMode(bool v) {
+    if (v == novelMode) return;
+    setState(() {
+      novelMode = v;
+      suggestions.clear();
+    });
+    appdata.implicitData['searchNovelMode'] = v;
+    appdata.writeImplicitData();
+  }
+
   void search([String? text]) {
+    final keyword = (text ?? controller.text).trim();
+    if (novelMode) {
+      if (keyword.isEmpty) return;
+      appdata.addSearchHistory(keyword);
+      context.to(() => NovelSearchPage(keyword: keyword)).then((_) => update());
+      return;
+    }
+    if (searchSources.isEmpty) return;
     if (aggregatedSearch) {
       context
           .to(() => AggregatedSearchPage(keyword: text ?? controller.text))
@@ -84,6 +108,11 @@ class _SearchPageState extends State<SearchPage> {
     var suggestions = this.suggestions;
 
     suggestions.clear();
+
+    if (novelMode || searchSources.isEmpty) {
+      update();
+      return;
+    }
 
     if (canHandleUrl(controller.text)) {
       suggestions.add(Pair("**URL**", TranslationType.other));
@@ -154,6 +183,7 @@ class _SearchPageState extends State<SearchPage> {
       searchTarget = defaultSearchTarget;
     }
     controller = SearchBarController(onSearch: search);
+    NovelSourceManager().ensureLoaded();
     appdata.settings.addListener(updateSearchSourcesIfNeeded);
     super.initState();
   }
@@ -196,6 +226,7 @@ class _SearchPageState extends State<SearchPage> {
     showPopUpWidget(App.rootContext, setSearchSourcesWidget());
   }
 
+  /// 漫畫模式但沒有可搜尋的漫畫源。
   Widget buildEmpty() {
     var msg = "No Search Sources".tl;
     msg += '\n';
@@ -209,19 +240,66 @@ class _SearchPageState extends State<SearchPage> {
       msg += "Please check your settings".tl;
       onTap = manageSearchSources;
     }
-    return NetworkError(
-      message: msg,
-      retry: onTap,
-      withAppbar: true,
-      buttonText: "Manage".tl,
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Text(msg, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onTap, child: Text("Manage".tl)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 最上面的「漫畫／小說」切換。
+  Widget buildModeSwitch() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: false, icon: Icon(Icons.collections_bookmark_outlined), label: Text('漫畫')),
+            ButtonSegment(value: true, icon: Icon(Icons.menu_book_outlined), label: Text('小說')),
+          ],
+          selected: {novelMode},
+          onSelectionChanged: (s) => setNovelMode(s.first),
+        ),
+      ),
+    );
+  }
+
+  /// 小說模式：用幾個書源搜尋、管理書源。
+  Widget buildNovelTarget() {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: ListenableBuilder(
+          listenable: NovelSourceManager(),
+          builder: (context, _) {
+            final n = NovelSourceManager().searchable.length;
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.search),
+              title: Text(n == 0 ? '還沒有小說書源' : '用 $n 個小說書源搜尋'),
+              subtitle: n == 0 ? const Text('支援「閱讀」（Legado）格式，請先匯入') : null,
+              trailing: IconButton(
+                tooltip: '小說書源',
+                icon: const Icon(Icons.settings),
+                onPressed: () => context.to(() => const NovelSourcePage()),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (searchSources.isEmpty) {
-      return buildEmpty();
-    }
     return Scaffold(
       body: SmoothCustomScrollView(
         scrollbarTopPadding: context.padding.top + 56,
@@ -238,7 +316,13 @@ class _SearchPageState extends State<SearchPage> {
       },
       focusNode: focusNode,
     );
-    if (suggestions.isNotEmpty) {
+    yield buildModeSwitch();
+    if (novelMode) {
+      yield buildNovelTarget();
+      yield _SearchHistory(search);
+    } else if (searchSources.isEmpty) {
+      yield buildEmpty();
+    } else if (suggestions.isNotEmpty) {
       yield buildSuggestions(context);
     } else {
       yield buildSearchTarget();

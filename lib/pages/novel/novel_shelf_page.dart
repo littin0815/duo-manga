@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
+import 'package:venera/foundation/appdata.dart';
 import 'package:venera/novel/novel_manager.dart';
 import 'package:venera/novel/novel_models.dart';
 import 'package:venera/pages/novel/novel_detail_page.dart';
 import 'package:venera/pages/novel/novel_reader_page.dart';
+import 'package:venera/pages/novel/novel_source_page.dart';
 import 'package:venera/utils/io.dart';
 
 /// 「本地」頁上方的「漫畫 / 小說」切換。
@@ -44,7 +46,8 @@ Future<void> readNovel(Novel book) {
 
 /// 把資料夾（每個子資料夾是一套）或單一檔案匯入小說書庫，顯示進度與結果。
 /// 回傳匯入了幾本；失敗時回傳 null。
-Future<int?> importNovels(BuildContext context, {Directory? dir, File? file}) async {
+/// [copy] 為 false 時 EPUB 不複製進 App，直接讀資料夾裡原本的檔案。
+Future<int?> importNovels(BuildContext context, {Directory? dir, File? file, bool copy = true}) async {
   final dialog = showLoadingDialog(
     context,
     barrierDismissible: false,
@@ -60,7 +63,7 @@ Future<int?> importNovels(BuildContext context, {Directory? dir, File? file}) as
     }
 
     result = dir != null
-        ? await NovelManager().importDirectory(dir, onProgress: progress)
+        ? await NovelManager().importDirectory(dir, onProgress: progress, copy: copy)
         : await NovelManager().importFiles([file!], onProgress: progress);
   } catch (e) {
     dialog.close();
@@ -90,6 +93,49 @@ Future<int?> importNovels(BuildContext context, {Directory? dir, File? file}) as
   return result.imported;
 }
 
+/// 匯入資料夾前問：要不要把 EPUB 複製進 App（和漫畫匯入的「複製到 App 本機路徑」一樣）。
+/// 回傳 null 是取消。上次的選擇會記住。
+Future<bool?> askNovelCopy(BuildContext context) {
+  var copy = appdata.implicitData['novelImportCopy'] != false;
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: const Text('匯入小說資料夾'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: copy,
+              onChanged: (v) => setLocal(() => copy = v ?? copy),
+              title: const Text('複製到 App 本機路徑'),
+            ),
+            Text(
+              copy
+                  ? '會複製一份 EPUB 到 App 裡，原本的檔案之後可以移走或刪掉。'
+                  : '不複製，直接讀資料夾裡的 EPUB，不多佔空間；但原本的檔案不能移走、改名或刪掉，不然會讀不到。\nTXT 匯入時要轉成 UTF-8，還是會存一份。',
+              style: TextStyle(color: Theme.of(context).colorScheme.outline, fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(
+            onPressed: () {
+              appdata.implicitData['novelImportCopy'] = copy;
+              appdata.writeImplicitData();
+              Navigator.pop(context, copy);
+            },
+            child: const Text('匯入'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// 小說書櫃：第一層是套書（只有一本的直接是那本書），點套書展開第二層。
 class NovelShelfPage extends StatefulWidget {
   const NovelShelfPage({super.key, required this.onSwitchKind});
@@ -117,6 +163,7 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
   @override
   void dispose() {
     NovelManager().removeListener(_reload);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -126,6 +173,56 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
       _series = NovelManager().allSeries();
       _loading = false;
     });
+  }
+
+  // ---------- 長按拖曳換位 ----------
+
+  static const _pad = 16.0;
+  static const _maxExtent = 150.0;
+  static const _mainGap = 16.0;
+  static const _crossGap = 14.0;
+  static const _aspect = 0.56;
+  final _gridKey = GlobalKey();
+  final _scroll = ScrollController();
+  int? _dragFrom;
+  int? _dragIndex;
+  bool _dragMoved = false;
+
+  /// 手指在第幾格（和 GridView 的 MaxCrossAxisExtent 算法一樣）。
+  int? _indexAt(Offset global) {
+    final box = _gridKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || _series.isEmpty) return null;
+    final p = box.globalToLocal(global);
+    // 太靠近上下邊緣就順便捲動
+    if (_scroll.hasClients) {
+      final pos = _scroll.position;
+      double? jump;
+      if (p.dy < 48) jump = pos.pixels - 14;
+      if (p.dy > box.size.height - 48) jump = pos.pixels + 14;
+      if (jump != null) _scroll.jumpTo(jump.clamp(pos.minScrollExtent, pos.maxScrollExtent));
+    }
+    final cross = (box.size.width - _pad * 2).clamp(1.0, double.infinity);
+    final count = (cross / (_maxExtent + _crossGap)).ceil().clamp(1, 1000);
+    final w = (cross - _crossGap * (count - 1)) / count;
+    final h = w / _aspect;
+    final offset = _scroll.hasClients ? _scroll.offset : 0.0;
+    final col = ((p.dx - _pad) / (w + _crossGap)).floor().clamp(0, count - 1);
+    final row = ((p.dy - _pad + offset) / (h + _mainGap)).floor();
+    if (row < 0) return 0;
+    return (row * count + col).clamp(0, _series.length - 1);
+  }
+
+  void _endDrag() {
+    final from = _dragFrom, to = _dragIndex;
+    final moved = _dragMoved;
+    setState(() => _dragFrom = _dragIndex = null);
+    if (from == null || to == null) return;
+    if (!moved) {
+      // 長按沒拖：跳出這套的選單
+      showSeriesMenu(context, _series[to]);
+      return;
+    }
+    if (from != to) NovelManager().moveSeries(from, to);
   }
 
   Future<void> _import({required bool folder}) async {
@@ -142,8 +239,18 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
       file = File(f.path);
     }
     if (!mounted) return;
+    var copy = true;
+    // 選到的資料夾是暫存的複本（有些平台會這樣）就一定要複製
+    if (dir != null && !dir.path.startsWith(App.cachePath)) {
+      final c = await askNovelCopy(context);
+      if (c == null || !mounted) {
+        _picker = null;
+        return;
+      }
+      copy = c;
+    }
     try {
-      await importNovels(context, dir: dir, file: file);
+      await importNovels(context, dir: dir, file: file, copy: copy);
     } finally {
       // 匯入完才讓資料夾選擇器被回收（它被回收時會清掉暫存的資料夾）
       _picker = null;
@@ -185,6 +292,11 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
         title: LocalKindSwitch(novel: true, onChanged: widget.onSwitchKind),
         actions: [
           IconButton(
+            tooltip: '小說書源',
+            icon: const Icon(Icons.source_outlined),
+            onPressed: () => context.to(() => const NovelSourcePage()),
+          ),
+          IconButton(
             tooltip: '匯入檔案（EPUB、TXT）',
             icon: const Icon(Icons.note_add_outlined),
             onPressed: () => _import(folder: false),
@@ -201,28 +313,64 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
           : _series.isEmpty
               ? _empty(context)
               : GridView.builder(
-                  padding: const EdgeInsets.all(16),
+                  key: _gridKey,
+                  controller: _scroll,
+                  padding: const EdgeInsets.all(_pad),
+                  // 拖曳中不要讓格子跟著捲
+                  physics: _dragIndex != null ? const NeverScrollableScrollPhysics() : null,
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 150,
-                    mainAxisSpacing: 16,
-                    crossAxisSpacing: 14,
-                    childAspectRatio: 0.56,
+                    maxCrossAxisExtent: _maxExtent,
+                    mainAxisSpacing: _mainGap,
+                    crossAxisSpacing: _crossGap,
+                    childAspectRatio: _aspect,
                   ),
                   itemCount: _series.length,
                   itemBuilder: (context, i) {
                     final s = _series[i];
-                    return NovelCoverTile(
-                      heroTag: 'novel-series-${s.id}',
-                      coverPath: NovelManager().seriesCoverPath(s),
-                      title: s.title,
-                      subtitle: s.isSingle
-                          ? _progressText(s.books.first)
-                          : '${s.books.length} 本',
-                      stacked: !s.isSingle,
-                      progress: s.isSingle ? s.books.first.percent : null,
-                      autofocus: i == 0,
-                      onTap: () => _openSeries(s),
-                      onLongPress: () => showSeriesMenu(context, s),
+                    final dragging = _dragIndex == i;
+                    // 長按不動：選單；長按拖曳：換位置（和漫畫書架一樣）
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPressStart: (_) => setState(() {
+                        _dragFrom = _dragIndex = i;
+                        _dragMoved = false;
+                      }),
+                      onLongPressMoveUpdate: (d) {
+                        if (d.offsetFromOrigin.distance > 12) _dragMoved = true;
+                        if (!_dragMoved) return;
+                        final target = _indexAt(d.globalPosition);
+                        final cur = _dragIndex;
+                        if (target == null || cur == null || target == cur) return;
+                        setState(() {
+                          final list = [..._series];
+                          list.insert(target, list.removeAt(cur));
+                          _series = list;
+                          _dragIndex = target;
+                        });
+                      },
+                      onLongPressEnd: (_) => _endDrag(),
+                      onLongPressCancel: () {
+                        if (_dragIndex != null) _endDrag();
+                      },
+                      child: AnimatedScale(
+                        scale: dragging ? 1.08 : 1.0,
+                        duration: const Duration(milliseconds: 120),
+                        child: Opacity(
+                          opacity: _dragIndex != null && !dragging ? 0.75 : 1.0,
+                          child: NovelCoverTile(
+                            heroTag: 'novel-series-${s.id}',
+                            coverPath: NovelManager().seriesCoverPath(s),
+                            title: s.title,
+                            subtitle: s.isSingle
+                                ? _progressText(s.books.first)
+                                : '${s.books.length} 本',
+                            stacked: !s.isSingle,
+                            progress: s.isSingle ? s.books.first.percent : null,
+                            autofocus: i == 0,
+                            onTap: () => _openSeries(s),
+                          ),
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -269,7 +417,53 @@ String _progressText(Novel b) {
   return p >= 100 ? '讀完' : '讀到 $p%';
 }
 
-/// 套書的長按選單：封面、改名、刪除。
+/// 選一套書（加入套書用）；[exclude] 是自己這套，不列出來。
+Future<NovelSeries?> pickSeries(BuildContext context, {required String exclude, required String what}) {
+  final list = NovelManager().allSeries().where((s) => s.id != exclude).toList()
+    ..sort((a, b) {
+      // 真的套書在前面，再照名字排
+      final r = (a.isSingle ? 1 : 0).compareTo(b.isSingle ? 1 : 0);
+      return r != 0 ? r : a.title.compareTo(b.title);
+    });
+  return showDialog<NovelSeries>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('把$what加入哪一套？'),
+      contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+      content: SizedBox(
+        width: 460,
+        height: 420,
+        child: list.isEmpty
+            ? const Center(child: Text('書櫃上沒有其他書'))
+            : ListView.builder(
+                itemCount: list.length,
+                itemBuilder: (context, i) {
+                  final t = list[i];
+                  return ListTile(
+                    autofocus: i == 0,
+                    leading: SizedBox(
+                      width: 36,
+                      height: 50,
+                      child: NovelCover(
+                        path: NovelManager().seriesCoverPath(t),
+                        title: t.title,
+                      ),
+                    ),
+                    title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(t.isSingle ? '單本（加入後變成一套）' : '${t.books.length} 本'),
+                    onTap: () => Navigator.pop(context, t),
+                  );
+                },
+              ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+      ],
+    ),
+  );
+}
+
+/// 套書的長按選單：封面、改名、加入其他套書、刪除。
 Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
   final action = await showModalBottomSheet<String>(
     context: context,
@@ -302,6 +496,11 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
           ],
           ListTile(
             autofocus: s.isSingle,
+            leading: const Icon(Icons.library_add_outlined),
+            title: Text(s.isSingle ? '加入其他套書…' : '整套併入其他套書…'),
+            onTap: () => Navigator.pop(context, 'move'),
+          ),
+          ListTile(
             leading: const Icon(Icons.delete_outline),
             title: Text(s.isSingle ? '刪除這本' : '刪除整套'),
             onTap: () => Navigator.pop(context, 'delete'),
@@ -339,6 +538,12 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
       ),
     );
     if (name != null && name.isNotEmpty) NovelManager().renameSeries(s, name);
+  } else if (action == 'move') {
+    final target = await pickSeries(context,
+        exclude: s.id, what: s.isSingle ? '「${s.title}」' : '這 ${s.books.length} 本');
+    if (target == null || !context.mounted) return;
+    NovelManager().moveBooks(s.books, target.id);
+    showToast(message: '已加入「${target.title}」', context: context);
   } else if (action == 'delete') {
     final ok = await showDialog<bool>(
       context: context,
@@ -560,6 +765,17 @@ class _NovelSeriesPageState extends State<NovelSeriesPage>
               ),
             ListTile(
               autofocus: b.cover == null,
+              leading: const Icon(Icons.drive_file_move_outline),
+              title: const Text('移到其他套書…'),
+              onTap: () => Navigator.pop(context, 'move'),
+            ),
+            if (!s.isSingle)
+              ListTile(
+                leading: const Icon(Icons.logout),
+                title: const Text('移出這套（變成單獨一本）'),
+                onTap: () => Navigator.pop(context, 'out'),
+              ),
+            ListTile(
               leading: const Icon(Icons.delete_outline),
               title: const Text('刪除這本'),
               onTap: () => Navigator.pop(context, 'delete'),
@@ -568,7 +784,16 @@ class _NovelSeriesPageState extends State<NovelSeriesPage>
         ),
       ),
     );
-    if (action == 'cover') {
+    if (!mounted) return;
+    if (action == 'move') {
+      final target = await pickSeries(context, exclude: s.id, what: '「${b.title}」');
+      if (target == null || !mounted) return;
+      NovelManager().moveBooks([b], target.id);
+      showToast(message: '已移到「${target.title}」', context: context);
+    } else if (action == 'out') {
+      NovelManager().moveBookOut(b);
+      showToast(message: '已移出「${s.title}」', context: context);
+    } else if (action == 'cover') {
       final path = NovelManager().coverPathOf(b);
       if (path == null) return;
       final bytes = await File(path).readAsBytes();

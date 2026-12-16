@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:uuid/uuid.dart';
@@ -11,6 +12,9 @@ import 'package:venera/foundation/sqlite_connection.dart';
 import 'package:venera/novel/epub_parser.dart';
 import 'package:venera/novel/novel_models.dart';
 import 'package:venera/novel/novel_sort.dart';
+import 'package:venera/novel/source/novel_source_manager.dart';
+import 'package:venera/novel/source/source_fetch.dart';
+import 'package:venera/novel/source/web_book.dart';
 import 'package:venera/novel/txt_parser.dart';
 import 'package:venera/utils/io.dart';
 
@@ -40,7 +44,10 @@ class NovelManager with ChangeNotifier {
 
   String get _dbPath => '${App.dataPath}/novels.db';
 
-  Future<void> ensureInit() => _init ??= _doInit();
+  Future<void> ensureInit() => _init ??= _doInit().then((_) {
+        // 修好以前書源規則壞掉時存成整頁 HTML 的書名、簡介、封面（背景跑，不擋開啟）
+        Future.delayed(const Duration(seconds: 3), repairOnlineBooks);
+      });
 
   Future<void> _doInit() async {
     root = FilePath.join(App.dataPath, 'novels');
@@ -80,21 +87,46 @@ class NovelManager with ChangeNotifier {
         read_at int
       );
     ''');
+    // 書櫃上拖曳排過的順序（series id → 位置）
+    _db.execute('''
+      create table if not exists shelf_order (
+        id text primary key,
+        pos int not null
+      );
+    ''');
     _ready = true;
+    // 上次「閱讀（不加入書架）」沒清掉的暫存書
+    for (final r in _db.select("select id from series where key like 'preview:%'")) {
+      await _deleteSeriesById(r['id'] as String);
+    }
+  }
+
+  /// 不是「閱讀（不加入書架）」暫存的書。
+  static const _notPreview =
+      "series_id not in (select id from series where key like 'preview:%')";
+
+  Future<void> _deleteSeriesById(String id) async {
+    for (final r in _db.select('select id from books where series_id = ?', [id])) {
+      final bid = r['id'] as String;
+      _db.execute('delete from books where id = ?', [bid]);
+      _cache.remove(bid);
+      await Directory(FilePath.join(root, bid)).delete(recursive: true).catchError((_) => Directory(''));
+    }
+    _db.execute('delete from series where id = ?', [id]);
   }
 
   bool get isReady => _ready;
 
   /// 書庫裡總共幾本書（主畫面「本機」的數字用）。
   int get bookCount => _ready
-      ? (_db.select('select count(*) as c from books').first['c'] as int)
+      ? (_db.select('select count(*) as c from books where $_notPreview').first['c'] as int)
       : 0;
 
   /// 讀過的書，最近讀的在前（主畫面「歷史」用）。
   List<Novel> recentlyRead({int limit = 20}) => _ready
       ? [
           for (final r in _db.select(
-              'select * from books where read_at is not null order by read_at desc limit ?',
+              'select * from books where read_at is not null and $_notPreview order by read_at desc limit ?',
               [limit]))
             _bookFromRow(r),
         ]
@@ -102,11 +134,21 @@ class NovelManager with ChangeNotifier {
 
   /// 讀過幾本書（主畫面「歷史」的數字用）。
   int get readCount => _ready
-      ? (_db.select('select count(*) as c from books where read_at is not null')
+      ? (_db.select('select count(*) as c from books where read_at is not null and $_notPreview')
           .first['c'] as int)
       : 0;
 
   String bookDir(Novel n) => FilePath.join(root, n.id);
+
+  /// 匯入時沒有複製、直接讀原本位置的書（file 存的是完整路徑）。
+  /// Android 選資料夾拿到的是 android://primary:Download/... 這種路徑（flutter_saf）。
+  static bool isLinked(Novel n) =>
+      n.file.startsWith('/') ||
+      n.file.startsWith('android://') ||
+      RegExp(r'^[A-Za-z]:[\\/]').hasMatch(n.file);
+
+  /// 書的檔案（EPUB／TXT）的完整路徑。
+  String filePathOf(Novel n) => isLinked(n) ? n.file : FilePath.join(bookDir(n), n.file);
 
   String? coverPathOf(Novel n) =>
       n.cover == null ? null : FilePath.join(bookDir(n), n.cover!);
@@ -161,7 +203,7 @@ class NovelManager with ChangeNotifier {
       books.putIfAbsent(b.seriesId, () => []).add(b);
     }
     final out = <NovelSeries>[];
-    for (final r in _db.select('select * from series')) {
+    for (final r in _db.select("select * from series where key not like 'preview:%'")) {
       final id = r['id'] as String;
       final list = books[id];
       if (list == null || list.isEmpty) continue;
@@ -181,7 +223,28 @@ class NovelManager with ChangeNotifier {
       if (rb != null) return 1;
       return b.createdAt.compareTo(a.createdAt);
     });
-    return out;
+    // 拖曳排過：照排好的順序；之後才加入的（沒排過）放最前面
+    final pos = {
+      for (final r in _db.select('select id, pos from shelf_order')) r['id'] as String: r['pos'] as int,
+    };
+    if (pos.isEmpty) return out;
+    final ordered = out.where((s) => pos.containsKey(s.id)).toList()
+      ..sort((a, b) => pos[a.id]!.compareTo(pos[b.id]!));
+    return [...out.where((s) => !pos.containsKey(s.id)), ...ordered];
+  }
+
+  /// 書櫃上把第 [from] 個（套書或單本）拖到第 [to] 個位置。
+  void moveSeries(int from, int to) {
+    final ids = [for (final s in allSeries()) s.id];
+    if (from < 0 || from >= ids.length) return;
+    to = to.clamp(0, ids.length - 1);
+    if (from == to) return;
+    ids.insert(to, ids.removeAt(from));
+    _db.execute('delete from shelf_order');
+    for (var i = 0; i < ids.length; i++) {
+      _db.execute('insert into shelf_order (id, pos) values (?, ?)', [ids[i], i]);
+    }
+    notifyListeners();
   }
 
   NovelSeries? findSeries(String id) {
@@ -206,9 +269,12 @@ class NovelManager with ChangeNotifier {
 
   /// 匯入資料夾：裡面的每個子資料夾是一套；直接放在選的資料夾裡的檔案，
   /// 沒有子資料夾時整個資料夾算一套，有子資料夾時每本各自一套。
+  /// [copy] 為 false 時 EPUB 不複製進 App，直接讀原本的檔案（原檔不能移走）；
+  /// TXT 匯入時會轉成 UTF-8，一律存一份。
   Future<NovelImportResult> importDirectory(
     Directory dir, {
     NovelImportProgress? onProgress,
+    bool copy = true,
   }) async {
     await ensureInit();
     final groups = <String, List<File>>{};
@@ -245,7 +311,7 @@ class NovelManager with ChangeNotifier {
         }
       }
     }
-    return _importJobs(jobs, onProgress);
+    return _importJobs(jobs, onProgress, copy: copy);
   }
 
   Future<NovelImportResult> importFiles(
@@ -258,15 +324,16 @@ class NovelManager with ChangeNotifier {
 
   Future<NovelImportResult> _importJobs(
     List<(File, String?)> jobs,
-    NovelImportProgress? onProgress,
-  ) async {
+    NovelImportProgress? onProgress, {
+    bool copy = true,
+  }) async {
     final result = NovelImportResult();
     final touched = <String>{};
     for (var i = 0; i < jobs.length; i++) {
       final (file, groupKey) = jobs[i];
       onProgress?.call(i, jobs.length, file.name);
       try {
-        final seriesId = await _importOne(file, groupKey);
+        final seriesId = await _importOne(file, groupKey, copy: copy);
         if (seriesId == null) {
           result.skipped++;
         } else {
@@ -287,7 +354,7 @@ class NovelManager with ChangeNotifier {
   }
 
   /// 匯入一本；回傳所屬套書的 id，已經有同一本就回傳 null。
-  Future<String?> _importOne(File file, String? groupKey) async {
+  Future<String?> _importOne(File file, String? groupKey, {bool copy = true}) async {
     final bytes = await file.readAsBytes();
     final name = file.name;
     final isEpub = name.toLowerCase().endsWith('.epub');
@@ -315,9 +382,16 @@ class NovelManager with ChangeNotifier {
           return null;
         }
       }
-      final fileName = isEpub ? 'book.epub' : 'content.txt';
-      await File(FilePath.join(dir.path, fileName))
-          .writeAsBytes(isEpub ? bytes : parsed.text!);
+      final String fileName;
+      if (isEpub && !copy) {
+        // 不複製：記住原本的完整路徑
+        fileName = file.path.startsWith('android://') ? file.path : file.absolute.path;
+        Log.info('Novel', 'Linked import (no copy): $fileName');
+      } else {
+        fileName = isEpub ? 'book.epub' : 'content.txt';
+        await File(FilePath.join(dir.path, fileName))
+            .writeAsBytes(isEpub ? bytes : parsed.text!);
+      }
       String? cover;
       if (parsed.cover != null) {
         final ext = (meta.coverPath ?? 'cover.jpg').split('.').last.toLowerCase();
@@ -413,6 +487,32 @@ class NovelManager with ChangeNotifier {
     }
     _db.execute('delete from series where id = ?', [series.id]);
     notifyListeners();
+  }
+
+  /// 把幾本書搬到另一套；原本的套書空了就刪掉。
+  void moveBooks(List<Novel> books, String targetSeriesId) {
+    final from = <String>{};
+    for (final b in books) {
+      if (b.seriesId == targetSeriesId) continue;
+      from.add(b.seriesId);
+      _db.execute('update books set series_id = ? where id = ?', [targetSeriesId, b.id]);
+    }
+    for (final id in from) {
+      final left = _db.select('select count(*) c from books where series_id = ?', [id]).first['c'] as int;
+      if (left == 0) _db.execute('delete from series where id = ?', [id]);
+    }
+    _reorder(targetSeriesId);
+    notifyListeners();
+  }
+
+  /// 把一本書移出套書，自己變成單獨的一本。
+  void moveBookOut(Novel book) {
+    final id = const Uuid().v4();
+    _db.execute(
+      'insert into series (id, key, title, created_at) values (?, ?, ?, ?)',
+      [id, 'manual:$id', book.title, DateTime.now().millisecondsSinceEpoch],
+    );
+    moveBooks([book], id);
   }
 
   void renameSeries(NovelSeries series, String title) {
@@ -512,7 +612,10 @@ class NovelManager with ChangeNotifier {
     if (cached != null) return cached;
     // 只留最近開的兩本
     if (_cache.length >= 2) _cache.remove(_cache.keys.first);
-    final path = FilePath.join(bookDir(book), book.file);
+    final path = filePathOf(book);
+    if (!await File(path).exists()) {
+      throw isLinked(book) ? '找不到原本的檔案（可能被移動或刪除了）：$path' : '找不到書的檔案';
+    }
     final bytes = await File(path).readAsBytes();
     final Object src = book.format == NovelFormat.epub
         ? EpubBook.open(bytes)
@@ -524,6 +627,7 @@ class NovelManager with ChangeNotifier {
   /// 第 [section] 段的內容。
   Future<List<NovelBlock>> loadSection(Novel book, int section) async {
     if (section < 0 || section >= book.sections.length) return const [];
+    if (book.format == NovelFormat.online) return _loadOnline(book, section);
     final src = await _source(book);
     final s = book.sections[section];
     if (src is EpubBook) {
@@ -536,8 +640,393 @@ class NovelManager with ChangeNotifier {
   }
 
   Future<Uint8List?> loadImage(Novel book, String path) async {
+    if (book.format == NovelFormat.online) return _onlineImage(book, path);
     final src = await _source(book);
     return src is EpubBook ? src.read(path) : null;
+  }
+
+  /// 網路小說的插圖：第一次下載後存在書的資料夾，之後不用再抓。
+  Future<Uint8List?> _onlineImage(Novel book, String path) async {
+    if (!path.startsWith('web:')) return null;
+    final url = path.substring(4);
+    final file = File(FilePath.join(bookDir(book), 'images', md5.convert(utf8.encode(url)).toString()));
+    if (await file.exists()) return file.readAsBytes();
+    String referer = url;
+    try {
+      final meta = await onlineMeta(book);
+      final b = meta['bookUrl']?.toString() ?? '';
+      if (b.startsWith('http')) referer = b;
+    } catch (_) {}
+    final bytes = await fetchBytes(url, headers: {'Referer': referer});
+    if (bytes == null) return null;
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes);
+    return bytes;
+  }
+
+  // ---------- 線上書（書源） ----------
+
+  /// 把線上的書加入書架；同一個書源的同一本已經在書架上就直接回傳那本。
+  /// 加入一本網路小說。[setKey] 有給時是整套裡的一卷：同一個 [setKey] 的書放在同一套，
+  /// 照 [setIndex] 排。
+  Future<Novel> addOnlineBook(
+    OnlineBook info,
+    List<OnlineChapter> chapters, {
+    String? setKey,
+    String? setTitle,
+    double? setIndex,
+    bool preview = false,
+  }) async {
+    await ensureInit();
+    final key = 'online:${info.source.url}|${info.bookUrl}';
+    final previewId = _seriesByKey('preview:$key');
+    if (previewId != null) {
+      final rows = _db.select('select id from books where series_id = ?', [previewId]);
+      if (rows.isNotEmpty) {
+        final bookId = rows.first['id'] as String;
+        if (preview) return findBook(bookId)!;
+        // 先按「閱讀」讀過的這本：直接放上書架，留著閱讀進度
+        _promotePreview(previewId, bookId, key, info, setKey, setTitle, setIndex);
+        notifyListeners();
+        return findBook(bookId)!;
+      }
+    }
+    String? seriesId;
+    if (setKey != null) {
+      seriesId = _seriesByKey('onlineset:$setKey');
+      if (seriesId != null) {
+        // 這一卷已經在這套裡了
+        final same = _db.select(
+          'select id from books where series_id = ? and title = ?',
+          [seriesId, info.name],
+        );
+        if (same.isNotEmpty) return findBook(same.first['id'] as String)!;
+      }
+    } else {
+      final existing = _seriesByKey(key);
+      if (existing != null) {
+        final s = findSeries(existing);
+        if (s != null && s.books.isNotEmpty) return s.books.first;
+      }
+    }
+    // 暫存的書自己一套，不放進書架上的套書
+    if (preview) seriesId = null;
+    final id = const Uuid().v4();
+    final dir = Directory(FilePath.join(root, id));
+    await dir.create(recursive: true);
+    await File(FilePath.join(dir.path, 'source.json')).writeAsString(jsonEncode(info.toJson()));
+    String? cover;
+    if (info.coverUrl.isNotEmpty) {
+      final bytes = await fetchBytes(info.coverUrl, headers: {'Referer': info.bookUrl});
+      if (bytes != null) {
+        cover = 'cover.jpg';
+        await File(FilePath.join(dir.path, cover)).writeAsBytes(bytes);
+      }
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (seriesId == null) {
+      seriesId = const Uuid().v4();
+      _db.execute(
+        'insert into series (id, key, title, created_at) values (?, ?, ?, ?)',
+        [
+          seriesId,
+          preview ? 'preview:$key' : (setKey != null ? 'onlineset:$setKey' : key),
+          preview ? info.name : (setTitle ?? info.name),
+          now,
+        ],
+      );
+    }
+    _db.execute(
+      '''insert into books (id, series_id, title, author, format, file, cover,
+         sections, toc, language, created_at, series_index) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+      [
+        id,
+        seriesId,
+        info.name,
+        info.author,
+        NovelFormat.online.name,
+        'source.json',
+        cover,
+        jsonEncode([
+          for (final c in chapters) NovelSection(ref: c.isVolume ? '' : c.url).toJson(),
+        ]),
+        jsonEncode([
+          for (var i = 0; i < chapters.length; i++)
+            NovelTocEntry(
+              chapters[i].title,
+              i,
+              depth: chapters.any((c) => c.isVolume) && !chapters[i].isVolume ? 1 : 0,
+            ).toJson(),
+        ]),
+        'zh',
+        now,
+        setIndex,
+      ],
+    );
+    if (setKey != null && !preview) _reorder(seriesId);
+    notifyListeners();
+    return findBook(id)!;
+  }
+
+  /// 暫存的書（「閱讀」但還沒加入書架）放上書架。
+  void _promotePreview(String previewId, String bookId, String key, OnlineBook info,
+      String? setKey, String? setTitle, double? setIndex) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _db.execute('update books set series_index = ?, created_at = ? where id = ?', [setIndex, now, bookId]);
+    final setId = setKey == null ? null : _seriesByKey('onlineset:$setKey');
+    if (setId != null) {
+      _db.execute('update books set series_id = ? where id = ?', [setId, bookId]);
+      _db.execute('delete from series where id = ?', [previewId]);
+      _reorder(setId);
+    } else {
+      _db.execute(
+        'update series set key = ?, title = ?, created_at = ? where id = ?',
+        [setKey != null ? 'onlineset:$setKey' : key, setKey != null ? (setTitle ?? info.name) : info.name, now, previewId],
+      );
+      if (setKey != null) _reorder(previewId);
+    }
+  }
+
+  /// 「閱讀」暫存的書沒有加入書架：刪掉。已經加入書架的不動。
+  Future<void> discardPreview(Novel book) async {
+    await ensureInit();
+    final rows = _db.select('select key from series where id = ?', [book.seriesId]);
+    if (rows.isEmpty || !(rows.first['key'] as String).startsWith('preview:')) return;
+    await _deleteSeriesById(book.seriesId);
+  }
+
+  static bool _isPage(String s) {
+    final t = s.trimLeft().toLowerCase();
+    return t.startsWith('<!doctype') || t.startsWith('<html') || t.contains('<head>');
+  }
+
+  bool _repairing = false;
+
+  /// 以前加入的網路書，目錄可能把網站上面「最新章節」那一塊也抓進來，
+  /// 開頭變成「後記、25、24…」、後面又重複一次。同一個網址只留最後一次，
+  /// 閱讀進度留在同一章。回傳有沒有改。
+  Future<bool> _dedupeOnlineToc(Novel book) async {
+    final refs = [for (final s in book.sections) s.ref];
+    final last = <String, int>{};
+    for (var i = 0; i < refs.length; i++) {
+      if (refs[i].isNotEmpty) last[refs[i]] = i;
+    }
+    final keep = [
+      for (var i = 0; i < refs.length; i++)
+        if (refs[i].isEmpty || last[refs[i]] == i) i,
+    ];
+    if (keep.length == refs.length) return false;
+    final newIndex = {for (var n = 0; n < keep.length; n++) keep[n]: n};
+    final titles = {for (final t in book.toc) t.section: t};
+    final oldRef = book.section < refs.length ? refs[book.section] : '';
+    final section = oldRef.isNotEmpty ? newIndex[last[oldRef]]! : (newIndex[book.section] ?? 0);
+    final sameChapter = oldRef.isNotEmpty;
+    _db.execute(
+      'update books set sections = ?, toc = ?, section = ?, offset = ? where id = ?',
+      [
+        jsonEncode([for (final i in keep) book.sections[i].toJson()]),
+        jsonEncode([
+          for (var n = 0; n < keep.length; n++)
+            if (titles[keep[n]] case final t?) NovelTocEntry(t.title, n, depth: t.depth).toJson(),
+        ]),
+        section,
+        sameChapter ? book.offset : 0,
+        book.id,
+      ],
+    );
+    // 章節快取是用第幾章存的，順序變了要清掉
+    final cache = Directory(FilePath.join(bookDir(book), _chapterDir));
+    if (await cache.exists()) await cache.delete(recursive: true);
+    _cache.remove(book.id);
+    Log.info('Novel', 'Dedupe toc ${book.title}: ${refs.length} -> ${keep.length}');
+    return true;
+  }
+
+  /// 以前書源規則壞掉時，書名、作者、簡介存成整頁 HTML、封面也沒抓到。
+  /// 找出這些書，用書源重新抓一次資料修好。
+  Future<void> repairOnlineBooks() async {
+    if (_repairing) return;
+    _repairing = true;
+    try {
+      await ensureInit();
+      var deduped = false;
+      for (final r in _db.select('select id from books where format = ?', [NovelFormat.online.name])) {
+        final book = findBook(r['id'] as String);
+        if (book == null) continue;
+        try {
+          if (await _dedupeOnlineToc(book)) deduped = true;
+        } catch (e) {
+          Log.warning('Novel', 'Dedupe toc failed: $e');
+        }
+      }
+      if (deduped) notifyListeners();
+      final rows = _db.select(
+        "select id from books where format = ? and (title like '%<html%' or title like '%<!doctype%' or author like '%<html%' or cover is null)",
+        [NovelFormat.online.name],
+      );
+      if (rows.isEmpty) return;
+      Log.info('Novel', 'Repair online books: ${rows.length} to check');
+      final manager = NovelSourceManager();
+      await manager.ensureLoaded();
+      var changed = false;
+      for (final r in rows) {
+        final book = findBook(r['id'] as String);
+        if (book == null) continue;
+        try {
+          final meta = await onlineMeta(book);
+          final broken = _isPage(book.title) ||
+              _isPage(book.author) ||
+              _isPage(meta['intro']?.toString() ?? '') ||
+              book.cover == null;
+          if (!broken) continue;
+          final source = manager.find(meta['sourceUrl']?.toString() ?? '');
+          if (source == null) {
+            Log.warning('Novel', 'Repair: source not found for ${book.id}');
+            continue;
+          }
+          final old = OnlineBook.fromJson(source, meta);
+          final sb = SearchBook(
+            source: source,
+            name: _isPage(old.name) ? '' : old.name,
+            author: _isPage(old.author) ? '' : old.author,
+            bookUrl: old.bookUrl,
+            coverUrl: old.coverUrl,
+          );
+          final info = await manager.webBook(source).info(sb).timeout(const Duration(seconds: 30));
+          Log.info('Novel', 'Repair ${source.name}: ${info.name.length > 40 ? info.name.substring(0, 40) : info.name} cover=${info.coverUrl}');
+          if (info.name.isEmpty || _isPage(info.name)) continue;
+          final fixed = Map<String, dynamic>.from(meta)
+            ..['name'] = info.name
+            ..['author'] = info.author
+            ..['intro'] = info.intro
+            ..['coverUrl'] = info.coverUrl
+            ..['kind'] = info.kind;
+          final dir = bookDir(book);
+          await File(FilePath.join(dir, 'source.json')).writeAsString(jsonEncode(fixed));
+          String? cover = book.cover;
+          if (cover == null && info.coverUrl.isNotEmpty) {
+            final bytes = await fetchBytes(info.coverUrl, headers: {'Referer': info.bookUrl});
+            if (bytes != null) {
+              cover = 'cover.jpg';
+              await File(FilePath.join(dir, cover)).writeAsBytes(bytes);
+            }
+          }
+          _db.execute('update books set title = ?, author = ?, cover = ? where id = ?',
+              [info.name, info.author, cover, book.id]);
+          // 只有一本的系列：系列名也一起改
+          _db.execute(
+            "update series set title = ? where id = ? and (title like '%<html%' or title like '%<!doctype%')",
+            [info.name, book.seriesId],
+          );
+          changed = true;
+        } catch (e) {
+          Log.warning('Novel', 'Repair online book failed: $e');
+        }
+      }
+      Log.info('Novel', 'Repair done, changed=$changed');
+      if (changed) {
+        notifyListeners();
+      }
+    } finally {
+      _repairing = false;
+    }
+  }
+
+  /// 線上書的來源資訊（source.json）。
+  Future<Map<String, dynamic>> onlineMeta(Novel book) async {
+    final text = await File(FilePath.join(bookDir(book), 'source.json')).readAsString();
+    return Map<String, dynamic>.from(jsonDecode(text) as Map);
+  }
+
+  /// 章節快取的資料夾。抓正文的方式改了（以前插圖被丟掉）就換一個名字，舊的重新抓。
+  /// chapters → chapters2：線上章節開始保留插圖；chapters3：規則最後是 @text 的也保留插圖。
+  static const _chapterDir = 'chapters3';
+  static const _oldChapterDirs = ['chapters', 'chapters2'];
+
+  Future<void> _dropOldChapterCache(Novel book) async {
+    for (final name in _oldChapterDirs) {
+      final d = Directory(FilePath.join(bookDir(book), name));
+      try {
+        if (await d.exists()) await d.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  final _inflight = <String, Future<String>>{};
+
+  Future<List<NovelBlock>> _loadOnline(Novel book, int section) async {
+    final title = _chapterTitle(book, section);
+    final head = <NovelBlock>[if (title.isNotEmpty) HeadingBlock(title, 2)];
+    if (book.sections[section].ref.isEmpty) return head; // 分卷標題
+    try {
+      final text = await onlineChapterText(book, section);
+      // 順便先抓下一章，翻過去不用等
+      final next = section + 1;
+      if (next < book.sections.length && book.sections[next].ref.isNotEmpty) {
+        unawaited(onlineChapterText(book, next).then((_) {}, onError: (_) {}));
+      }
+      final img = RegExp(r'''^<img\s+src=["']([^"']+)["'][^>]*>$''', caseSensitive: false);
+      return [
+        ...head,
+        for (final line in text.split('\n'))
+          if (line.trim().isNotEmpty)
+            if (img.firstMatch(line.trim()) case final m?)
+              ImageBlock('web:${m[1]}')
+            else
+              ParagraphBlock(line.trim()),
+      ];
+    } catch (e) {
+      return [
+        ...head,
+        ParagraphBlock('這一章載入失敗：$e'),
+        const ParagraphBlock('請確認網路連線，或到「小說書源」檢查這個書源。重新打開這本書會再試一次。'),
+      ];
+    }
+  }
+
+  String _chapterTitle(Novel book, int section) {
+    for (final t in book.toc) {
+      if (t.section == section) return t.title;
+    }
+    return '';
+  }
+
+  /// 一章的正文：有快取就讀快取，沒有就用書源抓下來存起來。
+  Future<String> onlineChapterText(Novel book, int section) {
+    final key = '${book.id}:$section';
+    return _inflight[key] ??= () async {
+      try {
+        final file = File(FilePath.join(bookDir(book), _chapterDir, '$section.txt'));
+        if (!await file.exists()) unawaited(_dropOldChapterCache(book));
+        if (await file.exists()) return await file.readAsString();
+        final meta = await onlineMeta(book);
+        final manager = NovelSourceManager();
+        await manager.ensureLoaded();
+        final source = manager.find(meta['sourceUrl']?.toString() ?? '');
+        if (source == null) {
+          throw '找不到書源「${meta['sourceName']}」，可能已經刪除';
+        }
+        final info = OnlineBook.fromJson(source, meta);
+        final ref = book.sections[section].ref;
+        String? nextUrl;
+        for (var i = section + 1; i < book.sections.length; i++) {
+          if (book.sections[i].ref.isNotEmpty) {
+            nextUrl = book.sections[i].ref;
+            break;
+          }
+        }
+        final text = await manager
+            .webBook(source)
+            .content(info, OnlineChapter(_chapterTitle(book, section), ref), nextChapterUrl: nextUrl)
+            .timeout(const Duration(seconds: 60));
+        if (text.trim().isEmpty) throw '這一章沒有抓到內容';
+        await file.parent.create(recursive: true);
+        await file.writeAsString(text);
+        return text;
+      } finally {
+        _inflight.remove(key);
+      }
+    }();
   }
 }
 

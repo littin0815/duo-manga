@@ -1293,6 +1293,8 @@ class _LocalState extends State<_Local> {
                           child: InkWell(
                             borderRadius: BorderRadius.circular(8),
                             onTap: () => _openNovelSeries(s),
+                            // 長按：和小說書架一樣的選單（刪除等）
+                            onLongPress: () => showSeriesMenu(context, s),
                             child: NovelCover(
                               path: NovelManager().seriesCoverPath(s),
                               title: s.title,
@@ -1656,7 +1658,8 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
         ),
       );
       if (ok != true) return false;
-      final n = await importNovels(App.rootContext, dir: r.dir);
+      // 跟著上面「複製到 App 本機路徑」的勾選
+      final n = await importNovels(App.rootContext, dir: r.dir, copy: importer.copyToLocal);
       return n != null;
     }
     bool asMulti = r.guessMulti;

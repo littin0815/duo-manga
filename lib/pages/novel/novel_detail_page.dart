@@ -19,10 +19,18 @@ class NovelDetailPage extends StatefulWidget {
 class _NovelDetailPageState extends State<NovelDetailPage> {
   late Novel book = widget.book;
 
+  /// 網路小說用的書源名稱。
+  String? _sourceName;
+
   @override
   void initState() {
     super.initState();
     NovelManager().addListener(_reload);
+    if (book.format == NovelFormat.online) {
+      NovelManager().onlineMeta(book).then((m) {
+        if (mounted) setState(() => _sourceName = m['sourceName']?.toString());
+      }, onError: (_) {});
+    }
   }
 
   @override
@@ -155,7 +163,11 @@ class _NovelDetailPageState extends State<NovelDetailPage> {
                 const SizedBox(height: 4),
                 Text(
                   [
-                    book.format == NovelFormat.epub ? 'EPUB' : 'TXT',
+                    switch (book.format) {
+                      NovelFormat.epub => NovelManager.isLinked(book) ? 'EPUB（讀原本的檔案，未複製）' : 'EPUB',
+                      NovelFormat.online => _sourceName == null ? '網路書源' : '書源：$_sourceName',
+                      NovelFormat.txt => 'TXT',
+                    },
                     '${book.toc.isEmpty ? book.sections.length : book.toc.length} 章',
                     if (book.year != null) '${book.year}',
                   ].join(' · '),
