@@ -386,6 +386,23 @@ Widget setExplorePagesWidget() {
   );
 }
 
+/// 小說瀏覽頁／分類頁的分頁（一個書源一頁）：選哪些、拖曳排順序，和漫畫的一樣。
+/// [pages] 是書源網址 → 名稱；還沒設定過時預設全部。
+Widget setNovelSourcePagesWidget({
+  required String settingsIndex,
+  required String title,
+  required Map<String, String> pages,
+}) {
+  if (appdata.settings[settingsIndex] is! List) {
+    appdata.settings[settingsIndex] = pages.keys.toList();
+  }
+  return _MultiPagesFilter(
+    title: title,
+    settingsIndex: settingsIndex,
+    pages: pages,
+  );
+}
+
 Widget setCategoryPagesWidget() {
   var pages = <String, String>{};
   for (var c in ComicSource.all()) {

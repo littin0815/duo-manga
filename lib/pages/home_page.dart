@@ -25,7 +25,6 @@ import 'package:venera/foundation/webdav_library_store.dart';
 import 'package:venera/pages/comic_collections_page.dart';
 import 'package:venera/pages/comic_details_page/comic_page.dart';
 import 'package:venera/pages/webdav_library_page.dart';
-import 'package:venera/pages/comic_source_page.dart';
 import 'package:venera/pages/downloading_page.dart';
 import 'package:venera/pages/follow_updates_page.dart';
 import 'package:venera/pages/guide_page.dart';
@@ -37,6 +36,8 @@ import 'package:venera/novel/novel_models.dart';
 import 'package:venera/pages/novel/novel_shelf_page.dart';
 import 'package:venera/pages/reading_statistics_page.dart';
 import 'package:venera/pages/search_page.dart';
+import 'package:venera/pages/source_kind_switch.dart';
+import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/pages/translated_comics_page.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/epub_comic.dart';
@@ -1997,16 +1998,26 @@ class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
       .map((e) => e.name)
       .toList();
 
+  /// 小說源的數量（書源入口把漫畫源、小說源合在一起算）。
+  int novelSources = 0;
+
+  void _onNovelSources() {
+    if (mounted) setState(() => novelSources = NovelSourceManager().sources.length);
+  }
+
   @override
   void initState() {
     comicSources = _scriptSourceNames();
     ComicSourceManager().addListener(onComicSourceChange);
+    NovelSourceManager().addListener(_onNovelSources);
+    NovelSourceManager().ensureLoaded().then((_) => _onNovelSources());
     super.initState();
   }
 
   @override
   void dispose() {
     ComicSourceManager().removeListener(onComicSourceChange);
+    NovelSourceManager().removeListener(_onNovelSources);
     super.dispose();
   }
 
@@ -2029,9 +2040,7 @@ class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
       child: _HomeSectionSurface(
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: () {
-            context.to(() => const ComicSourcePage());
-          },
+          onTap: () => openSourcePage(context),
           child: SizedBox(
             height: 56,
             child: Row(
@@ -2039,8 +2048,8 @@ class _ComicSourceWidgetState extends State<_ComicSourceWidget> {
                 _homeSectionIcon(context, Icons.extension_outlined),
                 const SizedBox(width: 12),
                 _HomeSectionTitle(
-                  title: 'Comic Source'.tl,
-                  count: comicSources.length,
+                  title: '書源',
+                  count: comicSources.length + novelSources,
                 ),
                 if (_availableUpdates > 0)
                   Container(

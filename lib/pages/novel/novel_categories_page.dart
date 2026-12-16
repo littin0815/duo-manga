@@ -23,16 +23,26 @@ class _NovelCategoriesViewState extends State<NovelCategoriesView>
   TabController? _controller;
 
   static const _tabKey = 'novelCategoryTab';
+  static const _tabsKey = 'novelCategoryPages';
+  static const _tabsTitle = '小說分類頁';
 
   @override
   void initState() {
     super.initState();
+    appdata.settings.addListener(_onSettings);
     NovelSourceManager().ensureLoaded().then((_) => _load());
+  }
+
+  /// 管理分頁改了順序或選哪些：重新排分頁。
+  void _onSettings() {
+    if (!_ready) return;
+    final urls = [for (final s in novelTabSources(_tabsKey)) s.url];
+    if (urls.join('\n') != [for (final s in _sources) s.url].join('\n')) _load();
   }
 
   void _load() {
     if (!mounted) return;
-    final sources = novelExploreSources();
+    final sources = novelTabSources(_tabsKey);
     final saved = appdata.implicitData[_tabKey];
     final index = sources.indexWhere((s) => s.url == saved);
     final old = _controller;
@@ -60,6 +70,7 @@ class _NovelCategoriesViewState extends State<NovelCategoriesView>
 
   @override
   void dispose() {
+    appdata.settings.removeListener(_onSettings);
     _controller?.dispose();
     super.dispose();
   }
@@ -68,13 +79,27 @@ class _NovelCategoriesViewState extends State<NovelCategoriesView>
   Widget build(BuildContext context) {
     if (!_ready) return const Center(child: CircularProgressIndicator());
     final controller = _controller;
-    if (controller == null) return NoNovelExploreSources(onBack: _load);
+    if (controller == null) {
+      if (novelExploreSources().isEmpty) return NoNovelExploreSources(onBack: _load);
+      return novelNoTabs(context, _tabsKey, _tabsTitle);
+    }
     return Column(
       children: [
         AppTabBar(
           controller: controller,
           key: PageStorageKey('novel-categories-${_sources.length}'),
           tabs: [for (final s in _sources) Tab(text: s.name, key: Key(s.url))],
+          // 和漫畫分類頁一樣：右邊的清單按鈕可以搜尋、跳到某個書源、管理分頁
+          trailing: TabPageSelectorButton(
+            controller: controller,
+            items: [
+              for (final s in _sources)
+                TabPageSelectorItem(
+                    label: s.name, subtitle: s.group.isEmpty ? null : s.group, searchTerms: s.url),
+            ],
+            onManage: () => manageNovelTabs(_tabsKey, _tabsTitle),
+            title: '選擇小說源',
+          ),
         ),
         Expanded(
           child: TabBarView(

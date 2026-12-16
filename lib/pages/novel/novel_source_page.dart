@@ -9,6 +9,7 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/novel/source/book_source.dart';
 import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/utils/io.dart';
+import 'package:venera/pages/source_kind_switch.dart';
 
 /// 小說書源管理：匯入閱讀（Legado）格式的書源，開關、刪除。
 class NovelSourcePage extends StatefulWidget {
@@ -349,7 +350,8 @@ class _NovelSourcePageState extends State<NovelSourcePage> {
     final badCount = all.where((s) => _badReason(s) != null).length;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('小說書源'),
+        // 和漫畫源合在一起管理：最上面切換漫畫／小說
+        title: const SourceKindSwitch(novel: true),
         actions: [
           IconButton(
             tooltip: '匯入書源',

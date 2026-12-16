@@ -548,7 +548,11 @@ class TabPageSelectorButton extends StatelessWidget {
     required this.controller,
     required this.items,
     this.onManage,
+    this.title,
   });
+
+  /// 清單的標題；沒給是「選擇漫畫源」。
+  final String? title;
 
   final TabController controller;
 
@@ -570,6 +574,7 @@ class TabPageSelectorButton extends StatelessWidget {
         items: items,
         selectedIndex: selectedIndex,
         canManage: onManage != null,
+        title: title,
       ),
     );
     if (!context.mounted) {
@@ -587,7 +592,7 @@ class TabPageSelectorButton extends StatelessWidget {
     return SizedBox.square(
       dimension: _AppTabBarState._kTabHeight,
       child: IconButton(
-        tooltip: 'Select Source'.tl,
+        tooltip: title ?? 'Select Source'.tl,
         icon: const Icon(Icons.format_list_bulleted_rounded),
         onPressed: items.isEmpty ? null : () => _openSelector(context),
       ),
@@ -602,7 +607,10 @@ class _TabPageSelectorPanel extends StatefulWidget {
     required this.items,
     required this.selectedIndex,
     required this.canManage,
+    this.title,
   });
+
+  final String? title;
 
   final List<TabPageSelectorItem> items;
 
@@ -670,7 +678,7 @@ class _TabPageSelectorPanelState extends State<_TabPageSelectorPanel> {
   Widget build(BuildContext context) {
     final indexes = filteredIndexes;
     return PopUpWidgetScaffold(
-      title: 'Select Source'.tl,
+      title: widget.title ?? 'Select Source'.tl,
       tailing: [
         if (widget.canManage)
           TextButton.icon(

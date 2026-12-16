@@ -9,6 +9,7 @@ import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/novel/source/web_book.dart';
 import 'package:venera/pages/novel/novel_search_page.dart';
 import 'package:venera/pages/novel/novel_source_page.dart';
+import 'package:venera/pages/settings/settings_page.dart' show setNovelSourcePagesWidget;
 
 /// 每個書源的分類只算一次（有的要跑 JS）。
 final _kindsCache = <String, List<ExploreKind>>{};
@@ -28,6 +29,36 @@ List<BookSource> novelExploreSources() => [
       for (final s in NovelSourceManager().sources)
         if (s.enabled && s.canExplore) s,
     ];
+
+/// 瀏覽頁／分類頁要顯示的書源分頁，照使用者排的順序（[settingsKey] 存書源網址）。
+/// 還沒排過時是全部。
+List<BookSource> novelTabSources(String settingsKey) {
+  final all = novelExploreSources();
+  final saved = appdata.settings[settingsKey];
+  if (saved is! List) return all;
+  final byUrl = {for (final s in all) s.url: s};
+  return [
+    for (final u in saved)
+      if (byUrl[u] case final s?) s,
+  ];
+}
+
+/// 分頁右邊清單按鈕的「管理」：選要哪些書源、拖曳排順序（和漫畫的一樣）。
+void manageNovelTabs(String settingsKey, String title) {
+  showPopUpWidget(
+    App.rootContext,
+    setNovelSourcePagesWidget(
+      settingsIndex: settingsKey,
+      title: title,
+      pages: {for (final s in novelExploreSources()) s.url: s.name},
+    ),
+  );
+}
+
+/// 分頁全部被拿掉時的提示。
+Widget novelNoTabs(BuildContext context, String settingsKey, String title) =>
+    novelMessage(context, '沒有要顯示的書源', retry: () => manageNovelTabs(settingsKey, title),
+        retryText: '管理');
 
 String novelErrorText(Object e) {
   final m = e.toString();
@@ -62,16 +93,26 @@ class _NovelExplorePageState extends State<NovelExplorePage>
   double _location = 0;
 
   static const _savedKey = 'novelExploreSource';
+  static const _tabsKey = 'novelExplorePages';
+  static const _tabsTitle = '小說瀏覽頁';
 
   @override
   void initState() {
     super.initState();
+    appdata.settings.addListener(_onSettings);
     NovelSourceManager().ensureLoaded().then((_) => _load());
+  }
+
+  /// 管理分頁改了順序或選哪些：重新排分頁。
+  void _onSettings() {
+    if (!_ready) return;
+    final urls = [for (final s in novelTabSources(_tabsKey)) s.url];
+    if (urls.join('\n') != [for (final s in _sources) s.url].join('\n')) _load();
   }
 
   void _load() {
     if (!mounted) return;
-    final sources = novelExploreSources();
+    final sources = novelTabSources(_tabsKey);
     final saved = appdata.implicitData[_savedKey];
     final index = sources.indexWhere((s) => s.url == saved);
     final old = _controller;
@@ -99,6 +140,7 @@ class _NovelExplorePageState extends State<NovelExplorePage>
 
   @override
   void dispose() {
+    appdata.settings.removeListener(_onSettings);
     _controller?.dispose();
     super.dispose();
   }
@@ -113,7 +155,10 @@ class _NovelExplorePageState extends State<NovelExplorePage>
   Widget build(BuildContext context) {
     if (!_ready) return const Center(child: CircularProgressIndicator());
     final controller = _controller;
-    if (controller == null) return NoNovelExploreSources(onBack: _load);
+    if (controller == null) {
+      if (novelExploreSources().isEmpty) return NoNovelExploreSources(onBack: _load);
+      return novelNoTabs(context, _tabsKey, _tabsTitle);
+    }
     final items = [
       for (final s in _sources)
         TabPageSelectorItem(label: s.name, subtitle: s.group.isEmpty ? null : s.group, searchTerms: s.url),
@@ -131,10 +176,8 @@ class _NovelExplorePageState extends State<NovelExplorePage>
                   trailing: TabPageSelectorButton(
                     controller: controller,
                     items: items,
-                    onManage: () async {
-                      await context.to(() => const NovelSourcePage());
-                      _load();
-                    },
+                    onManage: () => manageNovelTabs(_tabsKey, _tabsTitle),
+                    title: '選擇小說源',
                   ),
                 ),
               ),
@@ -274,7 +317,7 @@ class _NovelSourceTabState extends State<_NovelSourceTab>
 }
 
 /// 置中的一段提示，可以有「重試」。
-Widget novelMessage(BuildContext context, String text, {VoidCallback? retry}) => Center(
+Widget novelMessage(BuildContext context, String text, {VoidCallback? retry, String retryText = '重試'}) => Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -283,7 +326,7 @@ Widget novelMessage(BuildContext context, String text, {VoidCallback? retry}) =>
             Text(text, textAlign: TextAlign.center, style: TextStyle(color: context.colorScheme.outline)),
             if (retry != null) ...[
               const SizedBox(height: 12),
-              OutlinedButton(onPressed: retry, child: const Text('重試')),
+              OutlinedButton(onPressed: retry, child: Text(retryText)),
             ],
           ],
         ),

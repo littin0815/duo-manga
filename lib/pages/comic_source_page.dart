@@ -17,6 +17,7 @@ import 'package:venera/network/cookie_jar.dart';
 import 'package:venera/network/source_url.dart';
 import 'package:venera/pages/webdav_libraries_page.dart';
 import 'package:venera/pages/webview.dart';
+import 'package:venera/pages/source_kind_switch.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/translations.dart';
 
@@ -478,7 +479,8 @@ class _BodyState extends State<_Body> {
     return SmoothCustomScrollView(
       scrollbarTopPadding: context.padding.top + 56,
       slivers: [
-        SliverAppbar(title: Text('Comic Source'.tl), style: AppbarStyle.shadow),
+        // 和小說源合在一起管理：最上面切換漫畫／小說
+        SliverAppbar(title: const SourceKindSwitch(novel: false), style: AppbarStyle.shadow),
         if (sorting != null) ...[
           _SortModeBanner(onDone: _saveSortOrder, onSortByName: _sortByName),
           SliverReorderableList(

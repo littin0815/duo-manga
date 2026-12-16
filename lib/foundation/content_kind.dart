@@ -30,7 +30,13 @@ class ContentKind {
 
 /// 「漫畫／小說」切換鈕：每個地方都用這一個，長相、位置習慣都一樣。
 class KindSwitch extends StatelessWidget {
-  const KindSwitch({super.key});
+  const KindSwitch({super.key, this.page, this.onChanged});
+
+  /// 這一頁本身是哪一種（書源頁這種只放一種的頁面用）；null 是跟著全 App 的切換。
+  final bool? page;
+
+  /// 切換後要做的事（例如換成另一種的書源頁）。
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -54,8 +60,11 @@ class KindSwitch extends StatelessWidget {
             label: const Text('小說'),
           ),
         ],
-        selected: {novel},
-        onSelectionChanged: (s) => ContentKind.set(s.first),
+        selected: {page ?? novel},
+        onSelectionChanged: (s) {
+          ContentKind.set(s.first);
+          onChanged?.call(s.first);
+        },
       ),
     );
   }
