@@ -309,6 +309,10 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     super.initState();
     // 打開來讀就算看過新章節了（追更）
     NovelUpdates().markRead(book.id);
+    // 和漫畫共用「開始讀就移出稍後閱讀」設定
+    if (appdata.settings['autoRemoveFromReadLater'] == true) {
+      NovelManager().setReadLater(book.id, false);
+    }
     NovelManager().sectionWeights(book).then((w) {
       _weights = w;
       _saveProgress();

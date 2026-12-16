@@ -96,6 +96,13 @@ class NovelManager with ChangeNotifier {
         pos int not null
       );
     ''');
+    // 稍後閱讀（book id → 加入的時間）
+    _db.execute('''
+      create table if not exists read_later (
+        id text primary key,
+        time int not null
+      );
+    ''');
     _ready = true;
     // 上次「閱讀（不加入書架）」沒清掉的暫存書
     for (final r in _db.select("select id from series where key like 'preview:%'")) {
@@ -1085,6 +1092,37 @@ class NovelManager with ChangeNotifier {
     }
     return null;
   }
+
+  /// 這本在不在稍後閱讀。
+  bool isReadLater(String bookId) => _ready &&
+      _db.select('select 1 from read_later where id = ?', [bookId]).isNotEmpty;
+
+  /// 加入／移出稍後閱讀。
+  void setReadLater(String bookId, bool on) {
+    if (!_ready || isReadLater(bookId) == on) return;
+    if (on) {
+      _db.execute('insert or replace into read_later (id, time) values (?, ?)',
+          [bookId, DateTime.now().millisecondsSinceEpoch]);
+    } else {
+      _db.execute('delete from read_later where id = ?', [bookId]);
+    }
+    notifyListeners();
+  }
+
+  /// 稍後閱讀的書和加入的時間，新加的在前（刪掉的書不算）。
+  List<(Novel, DateTime)> readLaterBooks() => _ready
+      ? [
+          for (final r in _db.select(
+              'select r.id, r.time from read_later r join books b on b.id = r.id order by r.time desc'))
+            if (findBook(r['id'] as String) case final b?)
+              (b, DateTime.fromMillisecondsSinceEpoch(r['time'] as int)),
+        ]
+      : const [];
+
+  int get readLaterCount => _ready
+      ? (_db.select('select count(*) as c from read_later r join books b on b.id = r.id')
+          .first['c'] as int)
+      : 0;
 
   /// 書架上（不含暫存）所有的網路書（追更用）。
   List<Novel> onlineBooks() => [

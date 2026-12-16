@@ -917,12 +917,26 @@ class _ReadLaterState extends State<_ReadLater> {
     }
   }
 
+  /// 稍後閱讀的小說（和漫畫照加入時間混排）。
+  List<(Novel, DateTime)> novels = const [];
+  int novelCount = 0;
+
+  void _loadNovels() {
+    if (!mounted) return;
+    setState(() {
+      novels = NovelManager().readLaterBooks().take(20).toList();
+      novelCount = NovelManager().readLaterCount;
+    });
+  }
+
   @override
   void initState() {
     items = ReadLaterManager().getRecent();
     count = ReadLaterManager().count;
     ReadLaterManager().addListener(onReadLaterChange);
     DataSync().addListener(onReadLaterChange);
+    NovelManager().addListener(_loadNovels);
+    NovelManager().ensureInit().then((_) => _loadNovels());
     super.initState();
   }
 
@@ -930,12 +944,13 @@ class _ReadLaterState extends State<_ReadLater> {
   void dispose() {
     ReadLaterManager().removeListener(onReadLaterChange);
     DataSync().removeListener(onReadLaterChange);
+    NovelManager().removeListener(_loadNovels);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (items.isEmpty) {
+    if (items.isEmpty && novels.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
     return _readLaterBody(context);
@@ -949,6 +964,11 @@ class _ReadLaterState extends State<_ReadLater> {
 
   Widget _readLaterInk(BuildContext context) {
     final tileSize = _homeComicTileSize(context);
+    // 漫畫和小說照加入的時間混排，新加的在前
+    DateTime timeOf(Object e) =>
+        e is ReadLaterItem ? e.time : (e as (Novel, DateTime)).$2;
+    final mixed = <Object>[...items, ...novels]
+      ..sort((a, b) => timeOf(b).compareTo(timeOf(a)));
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: () {
@@ -963,7 +983,7 @@ class _ReadLaterState extends State<_ReadLater> {
               children: [
                 _homeSectionIcon(context, Icons.bookmark_added_outlined),
                 const SizedBox(width: 12),
-                _HomeSectionTitle(title: 'Read Later'.tl, count: count),
+                _HomeSectionTitle(title: 'Read Later'.tl, count: count + novelCount),
                 _homeChevron(context),
               ],
             ),
@@ -972,12 +992,34 @@ class _ReadLaterState extends State<_ReadLater> {
             height: tileSize.height + 4,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
-              itemCount: items.length,
+              itemCount: mixed.length,
               itemBuilder: (context, index) {
-                final heroID =
-                    'home:readLater:${items[index].type.value}:${items[index].id}';
+                final entry = mixed[index];
+                if (entry is (Novel, DateTime)) {
+                  final book = entry.$1;
+                  return SizedBox(
+                    width: tileSize.width,
+                    height: tileSize.height,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => openNovel(context, book),
+                      onLongPress: () => showNovelMenu(context, book),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: NovelKindBadge(
+                          child: NovelCover(
+                            path: NovelManager().coverPathOf(book),
+                            title: book.title,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ).paddingHorizontal(8).paddingVertical(2);
+                }
+                final comic = entry as ReadLaterItem;
+                final heroID = 'home:readLater:${comic.type.value}:${comic.id}';
                 return SimpleComicTile(
-                  comic: items[index],
+                  comic: comic,
                   heroID: heroID,
                   width: tileSize.width,
                   height: tileSize.height,

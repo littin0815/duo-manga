@@ -5,6 +5,10 @@ import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/read_later.dart';
 import 'package:venera/pages/favorites/favorites_page.dart';
 import 'package:venera/utils/translations.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_models.dart';
+import 'package:venera/pages/history_page.dart' show NovelGridTile;
+import 'package:venera/pages/novel/novel_shelf_page.dart' show openNovel, showNovelMenu;
 
 class ReadLaterPage extends StatefulWidget {
   const ReadLaterPage({super.key});
@@ -18,11 +22,34 @@ class _ReadLaterPageState extends State<ReadLaterPage>
   @override
   void initState() {
     ReadLaterManager().addListener(onUpdate);
+    NovelManager().addListener(_loadNovels);
+    NovelManager().ensureInit().then((_) => _loadNovels());
     super.initState();
+  }
+
+  /// 稍後閱讀的小說。
+  List<Novel> novels = const [];
+
+  /// 篩選：all／comic／novel（有小說時才出現）。
+  String kindFilter = 'all';
+
+  void _loadNovels() {
+    if (!mounted) return;
+    setState(() => novels = [for (final e in NovelManager().readLaterBooks()) e.$1]);
+  }
+
+  List<Novel> get filteredNovels {
+    if (kindFilter == 'comic' || multiSelectMode) return const [];
+    final kw = keyword.trim().toLowerCase();
+    return [
+      for (final b in novels)
+        if (kw.isEmpty || b.title.toLowerCase().contains(kw) || b.author.toLowerCase().contains(kw)) b,
+    ];
   }
 
   @override
   void dispose() {
+    NovelManager().removeListener(_loadNovels);
     ReadLaterManager().removeListener(onUpdate);
     searchTextController.dispose();
     super.dispose();
@@ -50,6 +77,7 @@ class _ReadLaterPageState extends State<ReadLaterPage>
   List<ReadLaterItem> get selectableItems => filteredComics;
 
   List<ReadLaterItem> get filteredComics {
+    if (kindFilter == 'novel') return const [];
     return comics.where((comic) {
       var kw = keyword.trim().toLowerCase();
       if (kw.isEmpty) {
@@ -258,17 +286,49 @@ class _ReadLaterPageState extends State<ReadLaterPage>
                   ),
                 ),
               ),
-            if (filteredComics.isEmpty)
+            if (!multiSelectMode && novels.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                    segments: const [
+                      ButtonSegment(value: 'all', label: Text('全部')),
+                      ButtonSegment(value: 'comic', label: Text('漫畫')),
+                      ButtonSegment(value: 'novel', label: Text('小說')),
+                    ],
+                    selected: {kindFilter},
+                    onSelectionChanged: (s) => setState(() => kindFilter = s.first),
+                  ).paddingHorizontal(16).paddingBottom(8),
+                ),
+              ),
+            if (filteredNovels.isNotEmpty)
+              SliverGrid(
+                gridDelegate: SliverGridDelegateWithComics(),
+                delegate: SliverChildBuilderDelegate(
+                  (context, i) {
+                    final b = filteredNovels[i];
+                    return NovelGridTile(
+                      book: b,
+                      onTap: () => openNovel(context, b),
+                      onLongPress: () => showNovelMenu(context, b),
+                    );
+                  },
+                  childCount: filteredNovels.length,
+                ),
+              ),
+            if (filteredComics.isEmpty && filteredNovels.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
                   child: Text(
-                    comics.isEmpty ? "No items".tl : "No matching items".tl,
+                    comics.isEmpty && novels.isEmpty ? "No items".tl : "No matching items".tl,
                     style: ts.s16,
                   ),
                 ),
               )
-            else
+            else if (filteredComics.isNotEmpty)
               SliverGridComics(
                 comics: filteredComics,
                 selections: selectedItems,

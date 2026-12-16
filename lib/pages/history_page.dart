@@ -673,7 +673,7 @@ class _HistoryPageState extends State<HistoryPage>
                   SliverGrid(
                     gridDelegate: SliverGridDelegateWithComics(),
                     delegate: SliverChildBuilderDelegate(
-                      (context, i) => _NovelHistoryTile(
+                      (context, i) => NovelGridTile(
                         book: groupNovels[i],
                         onTap: multiSelectMode
                             ? null
@@ -773,8 +773,10 @@ class _HistoryPageState extends State<HistoryPage>
 }
 
 /// 歷史頁的一本小說：大小、排法和漫畫格子一樣（跟著「詳細／簡略」顯示設定）。
-class _NovelHistoryTile extends StatelessWidget {
-  const _NovelHistoryTile({
+/// 小說的格子：長相和漫畫格子一樣（詳細／簡略跟著顯示設定），歷史、稍後閱讀共用。
+class NovelGridTile extends StatelessWidget {
+  const NovelGridTile({
+    super.key,
     required this.book,
     required this.onTap,
     required this.onLongPress,

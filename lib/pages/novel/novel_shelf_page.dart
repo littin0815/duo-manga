@@ -423,6 +423,16 @@ Future<void> showNovelMenu(BuildContext context, Novel b,
         text: '詳情',
         onClick: () => picked = 'open',
       ),
+      MenuEntry(
+        action: MenuAction.readLater,
+        group: MenuGroup.organize,
+        isSelected: NovelManager().isReadLater(b.id),
+        icon: NovelManager().isReadLater(b.id)
+            ? Icons.bookmark_remove_outlined
+            : Icons.bookmark_add_outlined,
+        text: NovelManager().isReadLater(b.id) ? '移出稍後閱讀' : '稍後閱讀',
+        onClick: () => picked = 'later',
+      ),
       ...extra,
       MenuEntry(
         action: MenuAction.remove,
@@ -439,6 +449,10 @@ Future<void> showNovelMenu(BuildContext context, Novel b,
   if (action == null || !context.mounted) return;
   if (action == 'read') {
     await readNovel(b);
+  } else if (action == 'later') {
+    final on = !NovelManager().isReadLater(b.id);
+    NovelManager().setReadLater(b.id, on);
+    if (context.mounted) context.showMessage(message: on ? '已加入稍後閱讀' : '已移出稍後閱讀');
   } else if (action == 'open') {
     await openNovel(context, b);
   } else if (action == 'delete') {
@@ -487,6 +501,17 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
           onClick: () => picked = 'rename',
         ),
       ],
+      if (s.isSingle)
+        MenuEntry(
+          action: MenuAction.readLater,
+          group: MenuGroup.organize,
+          isSelected: NovelManager().isReadLater(s.books.first.id),
+          icon: NovelManager().isReadLater(s.books.first.id)
+              ? Icons.bookmark_remove_outlined
+              : Icons.bookmark_add_outlined,
+          text: NovelManager().isReadLater(s.books.first.id) ? '移出稍後閱讀' : '稍後閱讀',
+          onClick: () => picked = 'later',
+        ),
       MenuEntry(
         group: MenuGroup.organize,
         icon: hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
@@ -514,6 +539,13 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
   if (action == null || !context.mounted) return;
   if (action == 'read') {
     await readNovel(last);
+    return;
+  }
+  if (action == 'later') {
+    final id = s.books.first.id;
+    final on = !NovelManager().isReadLater(id);
+    NovelManager().setReadLater(id, on);
+    if (context.mounted) context.showMessage(message: on ? '已加入稍後閱讀' : '已移出稍後閱讀');
     return;
   }
   if (action == 'open') {

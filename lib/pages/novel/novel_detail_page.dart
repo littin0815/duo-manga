@@ -293,6 +293,14 @@ class _NovelDetailPageState extends State<NovelDetailPage> {
             text: '在書架',
           ),
           NovelActionButton(
+            icon: Icons.bookmark_add_outlined,
+            activeIcon: Icons.bookmark_added_rounded,
+            isActive: NovelManager().isReadLater(book.id),
+            text: NovelManager().isReadLater(book.id) ? '在稍後閱讀' : '稍後閱讀',
+            onPressed: () => NovelManager()
+                .setReadLater(book.id, !NovelManager().isReadLater(book.id)),
+          ),
+          NovelActionButton(
             icon: Icons.visibility_outlined,
             activeIcon: Icons.visibility_off_outlined,
             isActive: hidden,
