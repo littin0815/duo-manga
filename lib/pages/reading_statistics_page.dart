@@ -11,11 +11,16 @@ import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/reading_statistics.dart';
 import 'package:venera/pages/comic_details_page/comic_page.dart';
 import 'package:venera/utils/translations.dart';
+import 'dart:io';
+import 'package:venera/foundation/comic_type.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/pages/novel/novel_detail_page.dart';
 
 import 'reading_statistics_date_picker.dart';
 
 const _sortKey = 'reading_statistics_sort';
 const _rangeKey = 'reading_statistics_range';
+const _kindKey = 'reading_statistics_kind';
 
 enum _ReadingRange { recent, month, allTime }
 
@@ -62,6 +67,9 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   DateTimeRange? _customRange;
   DateTime? _selectedDay;
 
+  /// all／comic／novel：只看漫畫或小說的閱讀時間。
+  String _kind = 'all';
+
   DateTime get _now => widget.now ?? DateTime.now();
   DateTime get _today => DateUtils.dateOnly(_now);
   DateTime get _currentMonth => DateTime(_today.year, _today.month);
@@ -84,6 +92,10 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   void initState() {
     super.initState();
     _month = _currentMonth;
+    final kind = appdata.implicitData[_kindKey];
+    if (kind is String && const ['all', 'comic', 'novel'].contains(kind)) {
+      _kind = kind;
+    }
     _range =
         _ReadingRange.values.asNameMap()[appdata.implicitData[_rangeKey]] ??
         _ReadingRange.recent;
@@ -108,8 +120,59 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
       start: period?.start,
       end: period?.end,
       allTime: period == null,
+      kind: _kind,
     );
   }
+
+  void _selectKind(String kind) {
+    setState(() => _kind = kind);
+    appdata.implicitData[_kindKey] = kind;
+    appdata.writeImplicitData();
+  }
+
+  /// 全部／漫畫／小說：和上面的期間分頁同一種樣子。
+  Widget _buildKinds(BuildContext context) => Container(
+    padding: const EdgeInsets.all(4),
+    decoration: BoxDecoration(
+      color: context.colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      children: [
+        for (final (value, label) in const [
+          ('all', '全部'),
+          ('comic', '漫畫'),
+          ('novel', '小說'),
+        ])
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1.5),
+              child: TextButton(
+                onPressed: () => _selectKind(value),
+                style: TextButton.styleFrom(
+                  backgroundColor: value == _kind
+                      ? context.colorScheme.surface
+                      : Colors.transparent,
+                  foregroundColor: value == _kind
+                      ? context.colorScheme.onSurface
+                      : context.colorScheme.onSurfaceVariant,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  label,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
 
   List<ComicReadingStatistics> _comics(ReadingStatisticsSummary data) =>
       sortComicReadingStatistics(
@@ -203,6 +266,8 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
               child: Column(
                 children: [
                   _buildTabs(context),
+                  const SizedBox(height: 8),
+                  _buildKinds(context),
                   const SizedBox(height: 18),
                   _buildDateNavigation(context),
                   const SizedBox(height: 14),
@@ -587,6 +652,15 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   }
 
   void _openComic(ComicReadingStatistics comic) {
+    if (comic.type == ComicType.novel) {
+      final book = NovelManager().findBook(comic.id);
+      if (book == null) {
+        context.showMessage(message: '這本小說已經不在書庫了');
+      } else {
+        context.to(() => NovelDetailPage(book: book));
+      }
+      return;
+    }
     context.to(
       () => ComicPage(
         id: comic.id,
@@ -1696,8 +1770,11 @@ class _RecentComicTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final image = comic.cover.isEmpty
+    // 小說的封面是本機檔案
+    final ImageProvider? image = comic.cover.isEmpty
         ? null
+        : comic.type == ComicType.novel
+        ? (File(comic.cover).existsSync() ? FileImage(File(comic.cover)) : null)
         : findImageProvider(_readingStatisticsComic(comic));
     final ratio = total.inMilliseconds <= 0
         ? 0.0

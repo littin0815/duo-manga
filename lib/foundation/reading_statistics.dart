@@ -306,19 +306,27 @@ class ReadingStatisticsStore {
     }
   }
 
+  /// [kind]：all 全部、comic 只算漫畫、novel 只算小說。
   ReadingStatisticsSummary readSummary({
     DateTime? now,
     DateTime? month,
     DateTime? start,
     DateTime? end,
     bool allTime = false,
+    String kind = 'all',
   }) {
     final current = now ?? DateTime.now();
+    final novelType = ComicType.novel.value;
+    final kindSql = switch (kind) {
+      'novel' => ' and type = $novelType',
+      'comic' => ' and type != $novelType',
+      _ => '',
+    };
     final today = _readingDateOnly(current);
     final sevenDayStart = DateTime(today.year, today.month, today.day - 6);
     final todayKey = readingDayKey(today);
     final firstDay = allTime
-        ? db.select('select min(day) from reading_statistics where day <= ?;', [
+        ? db.select('select min(day) from reading_statistics where day <= ?$kindSql;', [
                 todayKey,
               ]).first[0]
               as int?
@@ -339,7 +347,7 @@ class ReadingStatisticsStore {
       '''
       select day, sum(duration_ms) as duration_ms
       from reading_statistics
-      where day >= ? and day <= ?
+      where day >= ? and day <= ?$kindSql
       group by day;
       ''',
       [startKey, endKey],
@@ -368,7 +376,7 @@ class ReadingStatisticsStore {
       '''
       select id, type, title, subtitle, cover, duration_ms, last_read_time
       from reading_statistics
-      where day >= ? and day <= ?
+      where day >= ? and day <= ?$kindSql
       order by last_read_time desc;
       ''',
       [startKey, endKey],
@@ -400,10 +408,10 @@ class ReadingStatisticsStore {
 
     Duration sum({int? fromDay, int? onlyDay}) {
       final where = onlyDay != null
-          ? 'where day = ?'
+          ? 'where day = ?$kindSql'
           : fromDay != null
-          ? 'where day >= ? and day <= ?'
-          : '';
+          ? 'where day >= ? and day <= ?$kindSql'
+          : (kindSql.isEmpty ? '' : 'where 1 = 1$kindSql');
       final args = onlyDay != null
           ? <Object?>[onlyDay]
           : fromDay != null

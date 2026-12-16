@@ -21,6 +21,10 @@ import 'package:venera/novel/novel_models.dart';
 import 'package:venera/novel/novel_text.dart';
 import 'package:venera/novel/novel_tts.dart';
 import 'package:venera/utils/volume.dart';
+import 'package:venera/foundation/comic_type.dart';
+import 'package:venera/foundation/history.dart';
+import 'package:venera/foundation/reading_statistics.dart';
+import 'package:venera/foundation/page_turn_speed.dart';
 
 /// 閱讀設定：預設全部小說共用；開了「此小說特定設定」的書用自己的一份。
 /// 轉向每本書各自記。
@@ -192,7 +196,48 @@ class NovelReaderPage extends StatefulWidget {
 }
 
 class _NovelReaderPageState extends State<NovelReaderPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  // ---------- 閱讀統計：App 在前景、閱讀器開著的時間（和漫畫一樣每 30 秒記一次） ----------
+  final _readingTime = ReadingTimeTracker();
+  Timer? _readingCheckpoint;
+
+  void _startReadingTime() {
+    if (_readingTime.isActive) return;
+    _readingTime.start();
+    _readingCheckpoint ??= Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _recordReading(_readingTime.checkpoint()),
+    );
+  }
+
+  void _stopReadingTime() {
+    _readingCheckpoint?.cancel();
+    _readingCheckpoint = null;
+    _recordReading(_readingTime.stop());
+  }
+
+  void _recordReading(ReadingTimeSlice? slice) {
+    if (slice == null || slice.duration <= Duration.zero) return;
+    HistoryManager().recordReadingDuration(
+      id: book.id,
+      type: ComicType.novel,
+      title: book.title,
+      subtitle: book.author,
+      cover: NovelManager().coverPathOf(book) ?? '',
+      startedAt: slice.startedAt,
+      duration: slice.duration,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startReadingTime();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _stopReadingTime();
+    }
+  }
+
   late final Novel book = widget.book;
   late var settings = NovelReaderSettings.load(book.id);
   late int turns = NovelReaderSettings.turnsOf(book.id);
@@ -309,6 +354,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     super.initState();
     // 打開來讀就算看過新章節了（追更）
     NovelUpdates().markRead(book.id);
+    WidgetsBinding.instance.addObserver(this);
+    _startReadingTime();
     // 和漫畫共用「開始讀就移出稍後閱讀」設定
     if (appdata.settings['autoRemoveFromReadLater'] == true) {
       NovelManager().setReadLater(book.id, false);
@@ -340,6 +387,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stopReadingTime();
     _gapTimer?.cancel();
     _playerIdle?.cancel();
     if (_player || _speaking) {
@@ -1748,7 +1797,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
     return ready;
   }
 
-  static const _flipDuration = Duration(milliseconds: 440);
+  static Duration get _flipDuration => pageTurnDuration(440);
 
   /// 雙屏翻頁模式：紙從一個螢幕翻到另一個螢幕。
   bool get _crossFlip =>
@@ -1782,7 +1831,7 @@ class _NovelReaderPageState extends State<NovelReaderPage>
           .animateTo(
             end,
             curve: turn.cross ? Curves.easeInOut : Curves.easeInOutCubic,
-            duration: turn.cross ? _flipDuration : null,
+            duration: turn.cross ? _flipDuration : pageTurnDuration(360),
           )
           .orCancel;
     } on TickerCanceled {
@@ -3180,6 +3229,18 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                   (v) {
                     setState(() => settings.turnStyle = v);
                     settings.save();
+                  },
+                ),
+              ),
+            if (!_continuous)
+              row(
+                '翻頁速度',
+                segments<String>(
+                  [for (final e in pageTurnSpeeds.entries) (e.key, e.value)],
+                  appdata.settings['pageTurnSpeed']?.toString() ?? 'normal',
+                  (v) {
+                    setState(() => appdata.settings['pageTurnSpeed'] = v);
+                    appdata.saveData();
                   },
                 ),
               ),

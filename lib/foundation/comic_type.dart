@@ -30,6 +30,9 @@ class ComicType {
 
   static const local = ComicType(0);
 
+  /// 閱讀統計裡的小說（小說不是漫畫書源，用這個固定的值和漫畫分開）。
+  static const novel = ComicType(-20261216);
+
   factory ComicType.fromKey(String key) {
     final platform = SourcePlatformResolver.fromSourceKey(key);
     if (platform.kind == SourcePlatformKind.local) {

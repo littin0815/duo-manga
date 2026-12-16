@@ -443,8 +443,10 @@ class Settings with ChangeNotifier {
     'tapZoneLeft': 'none',
     'tapZoneRight': 'none',
     'enablePageAnimation': true,
-    // 翻頁模式的翻頁動畫：'book' 仿書本翻頁（按鍵、點擊翻頁時）；'slide' 滑過去
+    // 翻頁模式的翻頁動畫：'book' 仿書本翻頁（一次翻兩頁時）；'slide' 滑過去；'none' 沒有動畫
     'pageTurnStyle': 'book',
+    // 翻頁速度（漫畫和小說共用）：fast／normal／slow
+    'pageTurnSpeed': 'normal',
     // Android only (#194). Off swaps the page transition to the plain fade so
     // the page stops tracking the system back gesture, matching devices whose
     // own system ships no predictive-back animation.

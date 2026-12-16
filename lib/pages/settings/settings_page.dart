@@ -55,6 +55,8 @@ import 'package:venera/pages/guide_page.dart';
 import 'package:venera/pages/settings/image_enhance_preview.dart';
 import 'package:venera/pages/settings/sync_config_qr.dart';
 import 'package:venera/pages/webdav_libraries_page.dart';
+import 'package:venera/pages/novel/novel_reading_settings.dart';
+import 'package:venera/foundation/page_turn_speed.dart';
 import 'package:venera/utils/app_lock.dart';
 import 'package:venera/utils/data.dart';
 import 'package:venera/utils/data_sync.dart';
@@ -102,6 +104,7 @@ const _settingsCategories = <String>[
   'AI Translation',
   'Downloads & storage',
   'Privacy & device',
+  '小說閱讀',
 ];
 const _settingsCategoryIcons = <IconData>[
   Icons.palette_outlined,
@@ -115,6 +118,7 @@ const _settingsCategoryIcons = <IconData>[
   Icons.translate,
   Icons.download_outlined,
   Icons.shield_outlined,
+  Icons.auto_stories_outlined,
 ];
 const _settingsDescriptions = [
   'Theme, language and home layout',
@@ -128,9 +132,10 @@ const _settingsDescriptions = [
   'Translation services, languages, models and performance',
   'Downloads, folders and cache',
   'App lock, background behavior and shortcuts',
+  '字級、行距、背景、文字方向、翻頁動畫',
 ];
 const _settingsClusters = <(String, List<int>)>[
-  ('Reading experience', [0, 1, 8]),
+  ('Reading experience', [0, 1, 11, 8]),
   ('Content & data', [2, 4, 9, 3]),
   ('More', [5, 10, 7]),
 ];
@@ -528,6 +533,7 @@ class _SettingsDetailPage extends StatelessWidget {
       8 => const ReaderSettings(translationOnly: true),
       9 => const DataSyncSettings(storageOnly: true),
       10 => const AppSettings(deviceOnly: true),
+      11 => const NovelReadingSettings(),
       _ => throw UnimplementedError(),
     };
   }

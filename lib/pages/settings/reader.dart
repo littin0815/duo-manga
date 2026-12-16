@@ -113,6 +113,21 @@ class _ReaderSettingsState extends State<ReaderSettings> {
   @override
   void initState() {
     super.initState();
+    // 舊版「翻頁動畫」開關關掉的，翻頁動畫選項顯示成「無」
+    if (_effectiveSetting('enablePageAnimation') == false &&
+        _effectiveSetting('pageTurnStyle') != 'none') {
+      final comicId = widget.comicId;
+      final sourceKey = widget.comicSource;
+      if (comicId != null &&
+          sourceKey != null &&
+          appdata.settings.isComicSpecificSettingsEnabled(comicId, sourceKey)) {
+        appdata.settings.setReaderSetting(comicId, sourceKey, 'pageTurnStyle', 'none');
+      } else if (appdata.settings.isDeviceSpecificSettingsEnabled()) {
+        appdata.settings.setDeviceReaderSetting('pageTurnStyle', 'none');
+      } else {
+        appdata.settings['pageTurnStyle'] = 'none';
+      }
+    }
     // The startup probe normally finished long ago; if not, show the ripple
     // rows as soon as it does.
     if (!EinkPanel.rippleProbed) {
@@ -147,6 +162,23 @@ class _ReaderSettingsState extends State<ReaderSettings> {
       return appdata.settings.getReaderSetting(comicId, sourceKey, key);
     }
     return appdata.settings.getDeviceReaderSetting(key);
+  }
+
+  /// 「翻頁動畫」選了書本／滑動／無之後，把舊的「翻頁動畫」開關改成一致
+  /// （存在同一個範圍：這本漫畫、這台裝置或全部）。
+  void _syncPageAnimationSwitch() {
+    final on = _effectiveSetting('pageTurnStyle') != 'none';
+    final comicId = widget.comicId;
+    final sourceKey = widget.comicSource;
+    if (comicId != null &&
+        sourceKey != null &&
+        appdata.settings.isComicSpecificSettingsEnabled(comicId, sourceKey)) {
+      appdata.settings.setReaderSetting(comicId, sourceKey, 'enablePageAnimation', on);
+    } else if (appdata.settings.isDeviceSpecificSettingsEnabled()) {
+      appdata.settings.setDeviceReaderSetting('enablePageAnimation', on);
+    } else {
+      appdata.settings['enablePageAnimation'] = on;
+    }
   }
 
   bool _isChapterCommentsAtEndSupported() {
@@ -553,18 +585,28 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 _buildReadingModes(readingMode)
               else
                 readingMode,
-              _SwitchSetting(
-                title: "Page animation".tl,
-                settingKey: "enablePageAnimation",
+              // 翻頁動畫：書本／滑動／無（和小說同一組選項）
+              SelectSetting(
+                title: '翻頁動畫',
+                settingKey: 'pageTurnStyle',
+                optionTranslation: pageTurnStyles,
                 onChanged: () {
+                  _syncPageAnimationSwitch();
                   setState(() {});
-                  widget.onChanged?.call("enablePageAnimation");
+                  widget.onChanged?.call('pageTurnStyle');
+                  widget.onChanged?.call('enablePageAnimation');
                 },
                 comicId: isEnabledSpecificSettings ? widget.comicId : null,
                 comicSource: isEnabledSpecificSettings
                     ? widget.comicSource
                     : null,
                 useDeviceSettings: useDeviceSpecificSettings,
+              ),
+              SelectSetting(
+                title: '翻頁速度',
+                settingKey: 'pageTurnSpeed',
+                optionTranslation: pageTurnSpeeds,
+                onChanged: () => widget.onChanged?.call('pageTurnSpeed'),
               ),
               _SwitchSetting(
                 title: "Seamless chapter reading".tl,

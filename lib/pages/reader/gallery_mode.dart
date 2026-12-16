@@ -1247,7 +1247,7 @@ class _GalleryModeState extends State<_GalleryMode>
   bool get _bookTurn => !reader.dualSpanActive;
 
   // 跨兩屏翻頁：紙繞著兩屏之間的轉軸從一個螢幕翻到另一個螢幕
-  static const _flipDuration = Duration(milliseconds: 440);
+  static Duration get _flipDuration => pageTurnDuration(440);
   bool _flipCross = false;
   bool _flipForward = true;
   Map<String, Object?>? _pendingFlip;
@@ -1389,9 +1389,9 @@ class _GalleryModeState extends State<_GalleryMode>
             final fresh = b.toImageSync(pixelRatio: dpr);
             setState(() => _curlFront = fresh);
           }
-          await _curl.animateTo(0, curve: Curves.easeInOutCubic).orCancel;
+          await _curl.animateTo(0, curve: Curves.easeInOutCubic, duration: pageTurnDuration(360)).orCancel;
         } else {
-          await _curl.animateTo(1, curve: Curves.easeInOutCubic).orCancel;
+          await _curl.animateTo(1, curve: Curves.easeInOutCubic, duration: pageTurnDuration(360)).orCancel;
         }
       } on TickerCanceled {
         // 又翻了一頁：新的動畫接手
@@ -1448,7 +1448,9 @@ class _GalleryModeState extends State<_GalleryMode>
     // Unmounted pager, e.g. while a chapter that failed to load shows its error.
     if (!controller.hasClients) return Future.value();
     // 一次翻兩頁：書本翻頁動畫（雙屏攤開時紙從一個螢幕翻到另一個）
-    if (reader._twoPageTurn && !reader._slideNextTurn) {
+    // 翻頁動畫選「滑動」時，一次翻兩頁也用滑動
+    final slideStyle = reader.effectiveSetting('pageTurnStyle') == 'slide';
+    if (reader._twoPageTurn && !reader._slideNextTurn && !slideStyle) {
       if (_canFlip) {
         final flip = _flipToPage(page);
         if (flip != null) return flip;
@@ -1468,7 +1470,7 @@ class _GalleryModeState extends State<_GalleryMode>
     }
     return controller.animateToPage(
       page,
-      duration: const Duration(milliseconds: 200),
+      duration: pageTurnDuration(200),
       curve: Curves.ease,
     );
   }

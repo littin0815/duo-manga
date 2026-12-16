@@ -21,6 +21,7 @@ import 'package:venera/components/window_frame.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/app_page_route.dart';
 import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/page_turn_speed.dart';
 import 'package:venera/foundation/adaptive_reading.dart';
 import 'package:venera/foundation/auto_page_turning.dart';
 import 'package:venera/foundation/cache_manager.dart';
@@ -1355,11 +1356,15 @@ abstract mixin class _ReaderLocation {
         .instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
       return false;
     }
+    // 翻頁動畫選「無」（舊的「翻頁動畫」開關關掉也算）
+    if (appdata.settings.getReaderSetting(cid, type.sourceKey, 'pageTurnStyle') == 'none') {
+      return false;
+    }
     return appdata.settings.getReaderSetting(
       cid,
       type.sourceKey,
       'enablePageAnimation',
-    );
+    ) != false;
   }
 
   _ImageViewController? _imageViewController;

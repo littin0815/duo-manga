@@ -407,6 +407,7 @@ class HistoryManager with ChangeNotifier {
     DateTime? start,
     DateTime? end,
     bool allTime = false,
+    String kind = 'all',
   }) {
     final current = now ?? DateTime.now();
     if (!isInitialized || _isCorrupted) {
@@ -425,6 +426,7 @@ class HistoryManager with ChangeNotifier {
         start: start,
         end: end,
         allTime: allTime,
+        kind: kind,
       );
     } on SqliteException catch (e) {
       _handleCorruption(e);
