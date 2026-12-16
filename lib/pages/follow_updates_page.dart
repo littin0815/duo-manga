@@ -20,6 +20,11 @@ import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/pages/tasks_page.dart';
 import 'package:venera/utils/ext.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_models.dart';
+import 'package:venera/novel/novel_updates.dart';
+import 'package:venera/pages/novel/novel_detail_page.dart';
+import 'package:venera/pages/novel/novel_shelf_page.dart' show NovelCover;
 
 /// Above this row count the scope is loaded in a background isolate so opening
 /// the page doesn't jank the transition. See favorites.dart.
@@ -48,7 +53,7 @@ class _FollowUpdatesWidgetState
     // and a store that is merely still initializing reads as "no folders".
     _count = LocalFavoritesManager().countUpdatesIn(
       FollowUpdateScope.folders(),
-    );
+    ) + NovelUpdates().count;
   }
 
   void updateCount() {
@@ -62,11 +67,13 @@ class _FollowUpdatesWidgetState
     super.initState();
     getCount();
     FollowUpdateTaskManager.instance.addListener(updateCount);
+    NovelUpdates().addListener(updateCount);
   }
 
   @override
   void dispose() {
     FollowUpdateTaskManager.instance.removeListener(updateCount);
+    NovelUpdates().removeListener(updateCount);
     super.dispose();
   }
 
@@ -402,6 +409,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
     // but this page used to reload only when the whole task finished — the
     // home badge counted up while an already-open list stayed stale (#106).
     FollowUpdateTaskManager.instance.addListener(_onTaskProgress);
+    NovelUpdates().addListener(_onNovelUpdates);
     final scope = folders;
     if (_rowCountOf(scope) >= _asyncDataFetchLimit) {
       // Large scope: defer + load off the UI thread so the page-push
@@ -428,8 +436,16 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
   void dispose() {
     _liveRefreshTimer?.cancel();
     FollowUpdateTaskManager.instance.removeListener(_onTaskProgress);
+    NovelUpdates().removeListener(_onNovelUpdates);
     super.dispose();
   }
+
+  void _onNovelUpdates() {
+    if (mounted) setState(() {});
+  }
+
+  /// 書架上有網路小說（追更頁就有「小說」分頁）。
+  bool get hasNovels => NovelUpdates().books().isNotEmpty;
 
   Timer? _liveRefreshTimer;
 
@@ -539,7 +555,11 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
         ],
       ),
       body: !isConfigured
-          ? SmoothCustomScrollView(slivers: [buildNotConfigured(context)])
+          ? SmoothCustomScrollView(slivers: [
+              buildNotConfigured(context),
+              // 漫畫還沒設定追更，小說照樣可以追
+              if (hasNovels) ...buildNovelSlivers(context),
+            ])
           : (isLoading && allComics.isEmpty)
           ? const Center(child: CircularProgressIndicator())
           : buildConfiguredTabs(context),
@@ -637,7 +657,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
                 ),
                 const SizedBox(width: 8),
                 FilledButton.tonal(
-                  onPressed: scope.isEmpty ? null : checkNow,
+                  onPressed: scope.isEmpty && !hasNovels ? null : checkNow,
                   child: Text("Check Now".tl),
                 ),
                 const SizedBox(width: 8),
@@ -688,8 +708,9 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
   }
 
   Widget buildConfiguredTabs(BuildContext context) {
+    final novels = hasNovels;
     return DefaultTabController(
-      length: 3,
+      length: novels ? 4 : 3,
       child: Column(
         children: [
           buildSummary(context),
@@ -699,6 +720,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
                 Tab(text: "${"Updates".tl} ${updatedComics.length}"),
                 Tab(text: "${"Unread".tl} ${unreadComics.length}"),
                 Tab(text: "${"Ended".tl} ${completedComics.length}"),
+                if (novels) Tab(text: '小說 ${NovelUpdates().count}'),
               ],
             ),
           ),
@@ -715,6 +737,8 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
                   completedComics,
                   emptyText: "No ended comics".tl,
                 ),
+                if (novels)
+                  SmoothCustomScrollView(slivers: buildNovelSlivers(context)),
               ],
             ),
           ),
@@ -941,8 +965,78 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
   /// user dismissed the dialog.
   void showSettings() => FollowUpdatesPage.openSettings(App.rootContext);
 
+  /// 「小說」分頁：書架上的網路小說，有新章節的在前。
+  List<Widget> buildNovelSlivers(BuildContext context) {
+    final nu = NovelUpdates();
+    final updated = nu.updatedBooks();
+    final ids = {for (final b in updated) b.id};
+    final rest = [
+      for (final b in nu.books())
+        if (!ids.contains(b.id)) b,
+    ]..sort((a, b) => a.title.compareTo(b.title));
+    final books = [...updated, ...rest];
+    final scheme = context.colorScheme;
+    return [
+      SliverToBoxAdapter(
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                nu.running
+                    ? '正在檢查小說… ${nu.checked}/${nu.total}'
+                    : updated.isEmpty
+                        ? '書架上的網路小說都沒有新章節'
+                        : '有 ${updated.length} 本出了新章節，打開來讀就會標成看過',
+                style: ts.s14.withColor(scheme.onSurfaceVariant),
+              ).paddingHorizontal(16).paddingVertical(8),
+            ),
+            if (nu.running)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ).paddingRight(16)
+            else ...[
+              IconButton(
+                tooltip: '立即檢查小說',
+                icon: const Icon(Icons.refresh),
+                onPressed: () => nu.check(force: true),
+              ),
+              if (updated.isNotEmpty)
+              IconButton(
+                tooltip: '全部標成看過',
+                icon: const Icon(Icons.done_all),
+                onPressed: () => showConfirmDialog(
+                  context: App.rootContext,
+                  title: "Mark all as read".tl,
+                  content: '要把小說的新章節全部標成看過嗎？',
+                  onConfirm: nu.markAllRead,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ],
+        ),
+      ),
+      SliverGrid(
+        gridDelegate: SliverGridDelegateWithComics(),
+        delegate: SliverChildBuilderDelegate(
+          (context, i) => _NovelUpdateTile(book: books[i]),
+          childCount: books.length,
+        ),
+      ),
+      SliverPadding(padding: EdgeInsets.only(bottom: context.padding.bottom + 16)),
+    ];
+  }
+
   void checkNow({bool silent = false}) async {
     final List<String> scope = folders;
+    // 小說不管間隔，全部重新檢查
+    if (hasNovels) unawaited(NovelUpdates().check(force: true));
+    if (scope.isEmpty && hasNovels) {
+      if (!silent && mounted) context.showMessage(message: "Task started".tl);
+      return;
+    }
     if (scope.isEmpty) {
       if (!silent) {
         context.showMessage(message: "No folders available".tl);
@@ -1126,12 +1220,26 @@ abstract class FollowUpdatesService {
     }
   }
 
+  /// 網路小說追更：只檢查超過間隔沒檢查的書；和漫畫一樣守固定時間。
+  static void _checkNovels() {
+    if (!FollowUpdateScope.isPastFixedTime(
+      FollowUpdateScope.fixedTime,
+      DateTime.now(),
+    )) {
+      return;
+    }
+    unawaited(NovelUpdates().check());
+  }
+
   /// Initialize the checker.
   static void initChecker() {
     if (_isInitialized) return;
     _isInitialized = true;
     FollowUpdatesScheduler.listen(check: _checkScheduled, stop: _stopScheduled);
-    FollowUpdatesScheduler.startPolling(_check);
+    FollowUpdatesScheduler.startPolling(() async {
+      _checkNovels();
+      await _check();
+    });
     unawaited(FollowUpdatesScheduler.sync());
     if (App.isOhos || App.isAndroid) {
       _lifecycle ??= AppLifecycleListener(
@@ -1143,6 +1251,7 @@ abstract class FollowUpdatesService {
                 DateTime.now(),
               )) {
             _check();
+            _checkNovels();
           }
         },
       );
@@ -1156,6 +1265,8 @@ abstract class FollowUpdatesService {
     // A resumed check finishes regardless; only a fresh startup check is opt-in.
     if (FollowUpdateScope.checkOnStart) {
       _check();
+      // 等書庫開好再檢查小說，不擋開 App
+      Future.delayed(const Duration(seconds: 8), _checkNovels);
     }
     DataSync().addListener(() {
       updateFollowUpdatesUI();
@@ -1431,6 +1542,121 @@ class _FollowUpdateSettingsDialogState
           child: Text("Confirm".tl),
         ),
       ],
+    );
+  }
+}
+
+/// 追更頁「小說」分頁的一格：長相和漫畫格子一樣，多標出新章節數和最新一章。
+class _NovelUpdateTile extends StatelessWidget {
+  const _NovelUpdateTile({required this.book});
+
+  final Novel book;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = context.colorScheme;
+    final info = NovelUpdates().infoOf(book.id);
+    final added = info?.newChapters ?? 0;
+    final String status;
+    if (info == null || info.checkedAt == null) {
+      status = '還沒檢查過';
+    } else if (info.error != null) {
+      status = '檢查失敗：${info.error}';
+    } else {
+      status = info.latest.isEmpty ? '已檢查' : '最新：${info.latest}';
+    }
+    Widget badge() => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: scheme.primary,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            '+$added 章',
+            style: TextStyle(fontSize: 11, color: scheme.onPrimary, fontWeight: FontWeight.w600),
+          ),
+        );
+    Widget cover() => Stack(
+          children: [
+            Positioned.fill(
+              child: NovelCover(path: NovelManager().coverPathOf(book), title: book.title),
+            ),
+            if (added > 0) Positioned(top: 4, right: 4, child: badge()),
+          ],
+        );
+    void open() => context.to(() => NovelDetailPage(book: book));
+    if (appdata.settings['comicDisplayMode'] == 'brief') {
+      return InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: open,
+        child: Column(
+          children: [
+            Expanded(child: SizedBox(width: double.infinity, child: cover())),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+              child: Text(
+                book.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w500),
+              ),
+            ),
+          ],
+        ).paddingHorizontal(6).paddingVertical(8),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = (constraints.maxHeight - 28).clamp(0.0, double.infinity);
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: open,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 14, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: height * 0.68, height: double.infinity, child: cover()),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          book.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                        ),
+                        if (book.author.isNotEmpty)
+                          Text(
+                            book.author,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                          ).paddingTop(2),
+                        if (added > 0) Align(alignment: Alignment.centerLeft, child: badge()).paddingTop(6),
+                        const Spacer(),
+                        Text(
+                          status,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: info?.error != null ? scheme.error : scheme.outline,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

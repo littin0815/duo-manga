@@ -16,6 +16,7 @@ import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/novel/novel_layout.dart';
 import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_updates.dart';
 import 'package:venera/novel/novel_models.dart';
 import 'package:venera/novel/novel_text.dart';
 import 'package:venera/novel/novel_tts.dart';
@@ -306,6 +307,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   @override
   void initState() {
     super.initState();
+    // 打開來讀就算看過新章節了（追更）
+    NovelUpdates().markRead(book.id);
     NovelManager().sectionWeights(book).then((w) {
       _weights = w;
       _saveProgress();

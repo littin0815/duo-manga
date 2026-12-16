@@ -1086,6 +1086,13 @@ class NovelManager with ChangeNotifier {
     return null;
   }
 
+  /// 書架上（不含暫存）所有的網路書（追更用）。
+  List<Novel> onlineBooks() => [
+        for (final r in _db.select(
+            'select id from books where format = ? and $_notPreview', [NovelFormat.online.name]))
+          if (findBook(r['id'] as String) case final b?) b,
+      ];
+
   /// 網路書重新抓目錄（網站出了新章節）。閱讀進度留在同一章。
   /// 回傳多了幾章（可能是 0 或負的）。
   Future<int> updateOnlineToc(Novel book) async {
@@ -1101,6 +1108,14 @@ class NovelManager with ChangeNotifier {
     final oldRefs = [for (final s in book.sections) s.ref];
     final newRefs = [for (final c in chapters) c.isVolume ? '' : c.url];
     int count(List<String> refs) => refs.where((r) => r.isNotEmpty).length;
+    // 目錄完全沒變（追更自動檢查大多是這樣）：什麼都不動，進度、快取原封不動
+    final oldTitles = [for (final t in book.toc) t.title];
+    if (newRefs.length == oldRefs.length &&
+        oldTitles.length == chapters.length &&
+        Iterable.generate(newRefs.length).every(
+            (i) => newRefs[i] == oldRefs[i] && chapters[i].title == oldTitles[i])) {
+      return 0;
+    }
     final curRef = book.section < oldRefs.length ? oldRefs[book.section] : '';
     var section = curRef.isEmpty ? -1 : newRefs.indexOf(curRef);
     final sameChapter = section >= 0;
