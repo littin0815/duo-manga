@@ -5,11 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:venera/components/components.dart';
 import 'package:venera/components/reorder_slide.dart';
 import 'package:venera/foundation/app.dart';
-import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/novel/novel_manager.dart';
 import 'package:venera/novel/novel_models.dart';
+import 'package:venera/pages/home_page.dart' show showImportDialog;
 import 'package:venera/pages/novel/novel_detail_page.dart';
 import 'package:venera/pages/novel/novel_reader_page.dart';
 import 'package:venera/pages/novel/novel_source_page.dart';
@@ -29,7 +29,8 @@ Future<void> readNovel(Novel book) {
 /// 把資料夾（每個子資料夾是一套）或單一檔案匯入小說書庫，顯示進度與結果。
 /// 回傳匯入了幾本；失敗時回傳 null。
 /// [copy] 為 false 時 EPUB 不複製進 App，直接讀資料夾裡原本的檔案。
-Future<int?> importNovels(BuildContext context, {Directory? dir, File? file, bool copy = true}) async {
+Future<int?> importNovels(BuildContext context,
+    {Directory? dir, File? file, bool copy = true, Set<String> skip = const {}}) async {
   final dialog = showLoadingDialog(
     context,
     barrierDismissible: false,
@@ -45,7 +46,7 @@ Future<int?> importNovels(BuildContext context, {Directory? dir, File? file, boo
     }
 
     result = dir != null
-        ? await NovelManager().importDirectory(dir, onProgress: progress, copy: copy)
+        ? await NovelManager().importDirectory(dir, onProgress: progress, copy: copy, skip: skip)
         : await NovelManager().importFiles([file!], onProgress: progress);
   } catch (e) {
     dialog.close();
@@ -75,49 +76,6 @@ Future<int?> importNovels(BuildContext context, {Directory? dir, File? file, boo
   return result.imported;
 }
 
-/// 匯入資料夾前問：要不要把 EPUB 複製進 App（和漫畫匯入的「複製到 App 本機路徑」一樣）。
-/// 回傳 null 是取消。上次的選擇會記住。
-Future<bool?> askNovelCopy(BuildContext context) {
-  var copy = appdata.implicitData['novelImportCopy'] != false;
-  return showDialog<bool>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setLocal) => AlertDialog(
-        title: const Text('匯入小說資料夾'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: copy,
-              onChanged: (v) => setLocal(() => copy = v ?? copy),
-              title: const Text('複製到 App 本機路徑'),
-            ),
-            Text(
-              copy
-                  ? '會複製一份 EPUB 到 App 裡，原本的檔案之後可以移走或刪掉。'
-                  : '不複製，直接讀資料夾裡的 EPUB，不多佔空間；但原本的檔案不能移走、改名或刪掉，不然會讀不到。\nTXT 匯入時要轉成 UTF-8，還是會存一份。',
-              style: TextStyle(color: Theme.of(context).colorScheme.outline, fontSize: 13),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-          FilledButton(
-            onPressed: () {
-              appdata.implicitData['novelImportCopy'] = copy;
-              appdata.writeImplicitData();
-              Navigator.pop(context, copy);
-            },
-            child: const Text('匯入'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
 // 書架格子的大小（書架、套書頁共用）
 const _pad = 16.0;
 const _maxExtent = 150.0;
@@ -136,9 +94,7 @@ class NovelShelfPage extends StatefulWidget {
 class _NovelShelfPageState extends State<NovelShelfPage> {
   List<NovelSeries> _series = const [];
   bool _loading = true;
-  /// 匯入中留著資料夾選擇器：它被回收時會清掉暫存的資料夾。
-  // ignore: unused_field
-  DirectoryPicker? _picker;
+
 
   @override
   void initState() {
@@ -225,38 +181,6 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
     if (from != to) NovelManager().moveSeries(from, to);
   }
 
-  Future<void> _import({required bool folder}) async {
-    DirectoryPicker? picker;
-    Directory? dir;
-    File? file;
-    if (folder) {
-      picker = _picker = DirectoryPicker();
-      dir = await picker.pickDirectory();
-      if (dir == null) return;
-    } else {
-      final f = await selectFile(ext: ['epub', 'txt']);
-      if (f == null) return;
-      file = File(f.path);
-    }
-    if (!mounted) return;
-    var copy = true;
-    // 選到的資料夾是暫存的複本（有些平台會這樣）就一定要複製
-    if (dir != null && !dir.path.startsWith(App.cachePath)) {
-      final c = await askNovelCopy(context);
-      if (c == null || !mounted) {
-        _picker = null;
-        return;
-      }
-      copy = c;
-    }
-    try {
-      await importNovels(context, dir: dir, file: file, copy: copy);
-    } finally {
-      // 匯入完才讓資料夾選擇器被回收（它被回收時會清掉暫存的資料夾）
-      _picker = null;
-    }
-  }
-
   void _openSeries(NovelSeries s) {
     if (s.isSingle) {
       openNovel(context, s.books.first);
@@ -282,14 +206,9 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
             onPressed: () => context.to(() => const NovelSourcePage()),
           ),
           IconButton(
-            tooltip: '匯入檔案（EPUB、TXT）',
-            icon: const Icon(Icons.note_add_outlined),
-            onPressed: () => _import(folder: false),
-          ),
-          IconButton(
-            tooltip: '匯入資料夾（每個子資料夾是一套）',
+            tooltip: '匯入',
             icon: const Icon(Icons.create_new_folder_outlined),
-            onPressed: () => _import(folder: true),
+            onPressed: showImportDialog,
           ),
         ],
       ),
@@ -366,7 +285,7 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
                             subtitle: [
                               if (DualScreenShelf.isNovelHidden(s.id)) '已隱藏',
                               s.isSingle
-                                  ? _progressText(s.books.first)
+                                  ? novelProgressText(s.books.first)
                                   : '${s.books.length} 本',
                             ].join(' · '),
                             stacked: !s.isSingle,
@@ -395,21 +314,11 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
           Text('支援 EPUB、TXT；整個資料夾匯入時，每個子資料夾是一套書',
               style: TextStyle(color: context.colorScheme.outline, fontSize: 13)),
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            children: [
-              FilledButton.icon(
-                autofocus: true,
-                onPressed: () => _import(folder: true),
-                icon: const Icon(Icons.create_new_folder_outlined),
-                label: const Text('匯入資料夾'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _import(folder: false),
-                icon: const Icon(Icons.note_add_outlined),
-                label: const Text('匯入檔案'),
-              ),
-            ],
+          FilledButton.icon(
+            autofocus: true,
+            onPressed: showImportDialog,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('匯入'),
           ),
         ],
       ),
@@ -417,7 +326,8 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
   }
 }
 
-String _progressText(Novel b) {
+/// 一本小說的進度文字：未讀、讀到 N%、讀完。
+String novelProgressText(Novel b) {
   if (b.readAt == null) return '未讀';
   final p = (b.percent * 100).round();
   return p >= 100 ? '讀完' : '讀到 $p%';
@@ -504,7 +414,7 @@ Future<void> showNovelMenu(BuildContext context, Novel b,
         role: MenuEntryRole.primary,
         icon: Icons.menu_book_outlined,
         text: b.hasProgress ? '繼續讀' : '開始讀',
-        subtitle: _progressText(b),
+        subtitle: novelProgressText(b),
         onClick: () => picked = 'read',
       ),
       MenuEntry(
@@ -523,7 +433,7 @@ Future<void> showNovelMenu(BuildContext context, Novel b,
       ),
     ],
     title: b.title,
-    subtitle: '小說 · ${_progressText(b)}',
+    subtitle: '小說 · ${novelProgressText(b)}',
   );
   final action = picked;
   if (action == null || !context.mounted) return;
@@ -552,7 +462,7 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
         role: MenuEntryRole.primary,
         icon: Icons.menu_book_outlined,
         text: last.hasProgress ? '繼續讀' : '開始讀',
-        subtitle: s.isSingle ? _progressText(last) : last.title,
+        subtitle: s.isSingle ? novelProgressText(last) : last.title,
         onClick: () => picked = 'read',
       ),
       MenuEntry(
@@ -598,7 +508,7 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
       ),
     ],
     title: s.title,
-    subtitle: s.isSingle ? '小說 · ${_progressText(last)}' : '小說套書 · ${s.books.length} 本',
+    subtitle: s.isSingle ? '小說 · ${novelProgressText(last)}' : '小說套書 · ${s.books.length} 本',
   );
   final action = picked;
   if (action == null || !context.mounted) return;
@@ -898,7 +808,7 @@ class _NovelSeriesPageState extends State<NovelSeriesPage>
           role: MenuEntryRole.primary,
           icon: Icons.menu_book_outlined,
           text: b.hasProgress ? '繼續讀' : '開始讀',
-          subtitle: _progressText(b),
+          subtitle: novelProgressText(b),
           onClick: () => picked = 'read',
         ),
         MenuEntry(
@@ -936,7 +846,7 @@ class _NovelSeriesPageState extends State<NovelSeriesPage>
         ),
       ],
       title: b.title,
-      subtitle: '小說 · ${_progressText(b)}',
+      subtitle: '小說 · ${novelProgressText(b)}',
     );
     final action = picked;
     if (action == null || !mounted) return;
@@ -1074,7 +984,7 @@ class _NovelSeriesPageState extends State<NovelSeriesPage>
                   child: NovelCoverTile(
                     coverPath: NovelManager().coverPathOf(b),
                     title: b.title,
-                    subtitle: _progressText(b),
+                    subtitle: novelProgressText(b),
                     progress: b.percent,
                     autofocus: last == null && i == 0,
                     onTap: () => openNovel(context, b),

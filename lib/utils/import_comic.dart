@@ -104,18 +104,23 @@ class ImportComic {
       ext: ['cbz', 'zip', '7z', 'cb7', 'pdf', 'venera_comics'],
     );
     if (file == null) return false;
+    return fileAt(File(file.path));
+  }
+
+  /// 依副檔名把一個已選好的漫畫檔交給對應的匯入方式。
+  Future<bool> fileAt(File file) async {
     final ext = file.path.split('.').last.toLowerCase();
-    if (ext == 'pdf') return pdfFile(File(file.path));
+    if (ext == 'pdf') return pdfFile(file);
     if (ext == 'venera_comics') {
       try {
-        await importVeneraComics(File(file.path));
+        await importVeneraComics(file);
         return true;
       } catch (e) {
         App.rootContext.showMessage(message: e.toString());
         return false;
       }
     }
-    return cbzFile(File(file.path));
+    return cbzFile(file);
   }
 
   Future<bool> pdfFile(File file) async {

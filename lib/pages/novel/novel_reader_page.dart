@@ -306,6 +306,10 @@ class _NovelReaderPageState extends State<NovelReaderPage>
   @override
   void initState() {
     super.initState();
+    NovelManager().sectionWeights(book).then((w) {
+      _weights = w;
+      _saveProgress();
+    }, onError: (_) {});
     DualScreenShelf.enterReader();
     Gamepad.addOverride(_onKey);
     DualScreen.onGesture = _onOtherGesture;
@@ -2019,6 +2023,9 @@ class _NovelReaderPageState extends State<NovelReaderPage>
 
   // ---------- 進度、圖片、另一個螢幕 ----------
 
+  /// 每一段的字數（算整本書的進度）；還沒算好或網路書是 null。
+  List<int>? _weights;
+
   void _saveProgress() {
     final l = layout;
     if (l == null || l.pages.isEmpty) return;
@@ -2029,10 +2036,10 @@ class _NovelReaderPageState extends State<NovelReaderPage>
       index = math.min(spread * perSpread, l.pages.length - 1);
     }
     final page = l.pages[index];
-    final within = index / l.pages.length;
-    final percent = book.sections.isEmpty
-        ? 0.0
-        : ((section + within) / book.sections.length).clamp(0.0, 1.0);
+    // 畫面上的頁算讀過：讀到最後一頁就是 100%
+    final shown = _continuous ? 1 : perSpread;
+    final within = ((index + shown) / l.pages.length).clamp(0.0, 1.0);
+    final percent = NovelManager.bookPercent(book, section, within, _weights);
     NovelManager().saveProgress(book, section, page.start, percent);
   }
 

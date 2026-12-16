@@ -9,8 +9,10 @@ import 'package:venera/novel/source/series_guess.dart';
 import 'package:venera/novel/source/analyze_url.dart';
 import 'package:venera/novel/source/novel_source_manager.dart';
 import 'package:venera/novel/source/web_book.dart';
+import 'package:venera/pages/novel/novel_detail_page.dart';
 import 'package:venera/pages/novel/novel_shelf_page.dart';
 import 'package:venera/pages/novel/novel_source_page.dart';
+import 'package:venera/utils/io.dart' show Share;
 import 'package:venera/utils/opencc.dart';
 
 /// 比對用：去掉空白和書名號，繁體轉簡體（同一本書在簡體站、繁體站寫法不一樣）。
@@ -489,10 +491,21 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
 
   SearchBook get _current => widget.results[_index];
 
+  /// 這本（目前這個來源）已經在書架上：顯示進度和「繼續」。
+  Novel? _shelf;
+
   @override
   void initState() {
     super.initState();
+    NovelManager().addListener(_checkShelf);
     _load();
+  }
+
+  Future<void> _checkShelf() async {
+    final sb = _current;
+    final found = await NovelManager().findOnline(sb.source.url, sb.bookUrl);
+    if (!mounted || !identical(sb, _current)) return;
+    setState(() => _shelf = found);
   }
 
   Future<void> _load() async {
@@ -502,7 +515,9 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
       _error = null;
       _info = null;
       _chapters = null;
+      _shelf = null;
     });
+    unawaited(_checkShelf());
     try {
       final wb = NovelSourceManager().webBook(_current.source);
       final info = await wb.info(_current).timeout(const Duration(seconds: 30));
@@ -525,6 +540,7 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
 
   @override
   void dispose() {
+    NovelManager().removeListener(_checkShelf);
     _dropPreview();
     super.dispose();
   }
@@ -597,61 +613,26 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
   }
 
   Widget _relatedRow(BuildContext context, List<OnlineBookGroup> related, String author) {
-    final scheme = context.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
-          child: Row(
-            children: [
-              Expanded(child: Text('相關書籍', style: Theme.of(context).textTheme.titleMedium)),
-              if (author.isNotEmpty)
-                TextButton.icon(
-                  onPressed: () => context.to(() => NovelSearchPage(keyword: author)),
-                  icon: const Icon(Icons.person_search_outlined, size: 18),
-                  label: Text('搜尋 $author 的其他書'),
-                ),
-            ],
-          ),
-        ),
-        if (related.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text('這次的搜尋結果裡沒有同系列或同作者的書', style: TextStyle(color: scheme.outline, fontSize: 13)),
-          )
-        else
-          SizedBox(
-            height: 196,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: related.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 12),
-              itemBuilder: (context, i) {
-                final g = related[i];
-                return InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => context.to(() => NovelOnlineBookPage(results: g.items, group: g, pool: widget.pool)),
-                  child: SizedBox(
-                    width: 96,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(width: 96, height: 136, child: OnlineCover(url: g.cover, referer: g.first.bookUrl)),
-                        const SizedBox(height: 4),
-                        Text(g.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, height: 1.25)),
-                      ],
-                    ),
-                  ),
-                );
-              },
+    return NovelRelatedRow(
+      title: '相關書籍',
+      trailing: author.isEmpty
+          ? null
+          : TextButton.icon(
+              onPressed: () => context.to(() => NovelSearchPage(keyword: author)),
+              icon: const Icon(Icons.person_search_outlined, size: 18),
+              label: Text('搜尋 $author 的其他書'),
             ),
+      emptyText: '這次的搜尋結果裡沒有同系列或同作者的書',
+      items: [
+        for (final g in related)
+          NovelRelatedItem(
+            title: g.name,
+            cover: OnlineCover(url: g.cover, referer: g.first.bookUrl),
+            onTap: () => context.to(() => NovelOnlineBookPage(results: g.items, group: g, pool: widget.pool)),
           ),
       ],
     );
   }
-
   @override
   Widget build(BuildContext context) {
     final scheme = context.colorScheme;
@@ -708,28 +689,29 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
                 else if (_error != null)
                   Text('讀取失敗：$_error\n可以在下面換一個來源。',
                       style: TextStyle(color: scheme.error, fontSize: 13))
-                else
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        autofocus: true,
-                        onPressed: _adding ? null : () => _add(read: true),
-                        icon: const Icon(Icons.auto_stories_outlined),
-                        label: const Text('加入書架並閱讀'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _adding ? null : () => _add(read: false),
-                        icon: const Icon(Icons.library_add_outlined),
-                        label: const Text('加入書架'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _adding ? null : _readOnly,
-                        icon: const Icon(Icons.chrome_reader_mode_outlined),
-                        label: const Text('閱讀'),
-                      ),
-                    ],
+                else if (_shelf case final shelf?) ...[
+                  // 已經在書架上：和書架上的詳情頁一樣，顯示進度和「繼續」
+                  if (shelf.hasProgress) ...[
+                    Text('讀到 ${(shelf.percent * 100).round()}%', style: const TextStyle(fontSize: 13)),
+                    const SizedBox(height: 4),
+                    LinearProgressIndicator(
+                      value: shelf.percent.clamp(0.0, 1.0),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  FilledButton.icon(
+                    autofocus: true,
+                    onPressed: () => readNovel(shelf),
+                    icon: Icon(shelf.hasProgress ? Icons.play_arrow : Icons.auto_stories_outlined),
+                    label: Text(shelf.hasProgress ? '繼續' : '開始'),
+                  ),
+                ] else
+                  FilledButton.icon(
+                    autofocus: true,
+                    onPressed: _adding ? null : _readOnly,
+                    icon: const Icon(Icons.auto_stories_outlined),
+                    label: const Text('閱讀'),
                   ),
               ],
             ),
@@ -738,15 +720,46 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
       ),
     );
     final intro = (info?.intro ?? sb.intro).trim();
+    final shelf = _shelf;
+    final actions = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          NovelActionButton(
+            icon: Icons.bookmark_border_rounded,
+            activeIcon: Icons.bookmark_rounded,
+            isActive: shelf != null,
+            isLoading: _adding,
+            text: shelf != null ? '在書架' : '加入書架',
+            // 在書架上：打開書架上那本的詳情頁；還沒：加入（先按「閱讀」讀過的進度會留著）
+            onPressed: shelf != null
+                ? () => context.to(() => NovelDetailPage(book: shelf))
+                : (info == null || chapters == null ? null : () => _add(read: false)),
+          ),
+          NovelActionButton(
+            icon: Icons.share_outlined,
+            text: '分享',
+            onPressed: () => Share.shareText([
+              info?.name ?? sb.name,
+              if ((info?.author ?? sb.author).isNotEmpty) info?.author ?? sb.author,
+              sb.bookUrl,
+            ].join('\n')),
+          ),
+        ],
+      ),
+    );
     return Scaffold(
       appBar: AppBar(title: Text(sb.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
       body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(child: header),
+          SliverToBoxAdapter(child: actions),
           if (intro.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 child: Text(intro, style: const TextStyle(fontSize: 14, height: 1.5)),
               ),
             ),
@@ -756,7 +769,7 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text('來源（${widget.results.length}）', style: Theme.of(context).textTheme.titleMedium),
+              child: Text('換來源（${widget.results.length}）', style: Theme.of(context).textTheme.titleMedium),
             ),
           ),
           SliverList.builder(

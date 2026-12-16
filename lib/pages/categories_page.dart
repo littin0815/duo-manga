@@ -3,6 +3,8 @@ import 'package:venera/components/components.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
+import 'package:venera/foundation/content_kind.dart';
+import 'package:venera/pages/novel/novel_categories_page.dart';
 import 'package:venera/pages/ranking_page.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/ext.dart';
@@ -65,7 +67,12 @@ class _CategoriesPageState extends State<CategoriesPage>
         .where((element) => allCategories.contains(element))
         .toList();
     appdata.settings.addListener(onSettingsChanged);
+    ContentKind.novel.addListener(_onKind);
     controller = TabController(length: this.categories.length, vsync: this);
+  }
+
+  void _onKind() {
+    if (mounted) setState(() {});
   }
 
   void addPage() {
@@ -87,6 +94,7 @@ class _CategoriesPageState extends State<CategoriesPage>
   @override
   void dispose() {
     appdata.settings.removeListener(onSettingsChanged);
+    ContentKind.novel.removeListener(_onKind);
     controller.dispose();
     super.dispose();
   }
@@ -115,6 +123,32 @@ class _CategoriesPageState extends State<CategoriesPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    // 和探索頁一樣：最上面切換漫畫／小說（全 App 同步）
+    return Material(
+      child: Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(12, context.padding.top + 6, 12, 2),
+            child: const Align(
+              alignment: Alignment.centerLeft,
+              child: KindSwitch(),
+            ),
+          ),
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: ContentKind.novel.value
+                  ? const NovelCategoriesView(key: PageStorageKey('novel_categories'))
+                  : _buildComic(context),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComic(BuildContext context) {
     if (categories.isEmpty) {
       return buildEmpty();
     }

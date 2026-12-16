@@ -9,6 +9,9 @@ import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/history_tasks.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/read_later.dart';
+import 'package:venera/novel/novel_manager.dart';
+import 'package:venera/novel/novel_models.dart';
+import 'package:venera/pages/novel/novel_shelf_page.dart';
 import 'package:venera/pages/favorites/favorites_page.dart';
 import 'package:venera/pages/reading_statistics_page.dart';
 import 'package:venera/utils/ext.dart';
@@ -34,6 +37,9 @@ class _HistoryPageState extends State<HistoryPage>
     HistoryManager().addListener(onUpdate);
     appdata.settings.addListener(_onSettingsChanged);
     DualScreenShelf.hiddenChanges.addListener(_onSettingsChanged);
+    NovelManager().addListener(_loadNovels);
+    NovelManager().ensureInit().then((_) => _loadNovels());
+    _loadNovels();
     if (HistoryManager().length < _asyncHistoryLimit) {
       // Small dataset: load synchronously now. It's cheap, doesn't jank the
       // transition, and avoids a one-frame loading flash.
@@ -51,6 +57,7 @@ class _HistoryPageState extends State<HistoryPage>
     HistoryManager().removeListener(onUpdate);
     appdata.settings.removeListener(_onSettingsChanged);
     DualScreenShelf.hiddenChanges.removeListener(_onSettingsChanged);
+    NovelManager().removeListener(_loadNovels);
     searchTextController.dispose();
     super.dispose();
   }
@@ -58,6 +65,21 @@ class _HistoryPageState extends State<HistoryPage>
   void _onSettingsChanged() {
     if (mounted) setState(() {});
   }
+
+  /// 讀過的小說（和漫畫一起照時間排）。
+  List<Novel> novels = [];
+
+  void _loadNovels() {
+    final list = NovelManager().recentlyRead(limit: 1 << 30);
+    if (!mounted) {
+      novels = list;
+      return;
+    }
+    setState(() => novels = list);
+  }
+
+  /// 「全部／漫畫／小說」篩選：all、comic、novel。
+  var kindFilter = 'all';
 
   void _loadAsync() async {
     if (!mounted) return;
@@ -107,6 +129,7 @@ class _HistoryPageState extends State<HistoryPage>
   List<History> get selectableItems => filteredComics;
 
   List<History> get filteredComics {
+    if (kindFilter == 'novel') return const [];
     return comics.where((comic) {
       // 首頁長按「隱藏」的漫畫，完整歷史裡也不顯示
       if (DualScreenShelf.isHidden(comic)) return false;
@@ -131,6 +154,57 @@ class _HistoryPageState extends State<HistoryPage>
     }).toList();
   }
 
+  List<Novel> get filteredNovels {
+    // 選了漫畫來源篩選時不顯示小說
+    if (kindFilter == 'comic' || sourceFilterSelect.isNotEmpty) return const [];
+    final kw = keyword.trim().toLowerCase();
+    return novels.where((b) {
+      if (DualScreenShelf.isHidden(b)) return false;
+      final done = b.percent >= 1;
+      if (readFilterSelect == "UnCompleted" && done) return false;
+      if (readFilterSelect == "Completed" && !done) return false;
+      if (kw.isEmpty) return true;
+      return b.title.toLowerCase().contains(kw) ||
+          b.author.toLowerCase().contains(kw);
+    }).toList();
+  }
+
+  /// 依日期分組（今天、昨天、本週、更早），每組裡漫畫和小說各一個格子區。
+  List<(String, List<History>, List<Novel>)> get _groups {
+    const order = ["Today", "Yesterday", "This Week", "Earlier"];
+    final c = <String, List<History>>{};
+    final n = <String, List<Novel>>{};
+    for (final comic in filteredComics) {
+      c.putIfAbsent(_dateGroupTitle(comic.time), () => []).add(comic);
+    }
+    for (final b in filteredNovels) {
+      n.putIfAbsent(_dateGroupTitle(b.readAt!), () => []).add(b);
+    }
+    return [
+      for (final k in order)
+        if (c.containsKey(k) || n.containsKey(k))
+          (k, c[k] ?? const <History>[], n[k] ?? const <Novel>[]),
+    ];
+  }
+
+  void _showNovelMenu(Novel b) {
+    final hidden = DualScreenShelf.isHidden(b);
+    showNovelMenu(context, b, extra: [
+      MenuEntry(
+        group: MenuGroup.organize,
+        icon: hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+        text: hidden ? '取消隱藏' : '隱藏',
+        onClick: () => DualScreenShelf.setHidden(b, !hidden),
+      ),
+      MenuEntry(
+        group: MenuGroup.organize,
+        icon: Icons.history_toggle_off,
+        text: '刪除紀錄（進度歸零，書留在書架）',
+        onClick: () => NovelManager().forgetRead(b),
+      ),
+    ]);
+  }
+
   List<String> get sourceFilterValues {
     var values = {
       ...comics.map((comic) => comic.sourceKey),
@@ -140,13 +214,6 @@ class _HistoryPageState extends State<HistoryPage>
     return values;
   }
 
-  Map<String, List<History>> get groupedFilteredComics {
-    var result = <String, List<History>>{};
-    for (var comic in filteredComics) {
-      result.putIfAbsent(_dateGroupTitle(comic.time), () => []).add(comic);
-    }
-    return result;
-  }
 
   String _dateGroupTitle(DateTime time) {
     var now = DateTime.now();
@@ -554,31 +621,73 @@ class _HistoryPageState extends State<HistoryPage>
                   ),
                 ),
               ),
-            if (isLoading && comics.isEmpty)
+            if (!multiSelectMode)
+              SliverToBoxAdapter(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact),
+                    segments: const [
+                      ButtonSegment(value: 'all', label: Text('全部')),
+                      ButtonSegment(value: 'comic', label: Text('漫畫')),
+                      ButtonSegment(value: 'novel', label: Text('小說')),
+                    ],
+                    selected: {kindFilter},
+                    onSelectionChanged: (s) => setState(() {
+                      kindFilter = s.first;
+                      selectedItems.removeWhere(
+                        (comic, _) => !filteredComics.contains(comic),
+                      );
+                    }),
+                  ).paddingHorizontal(16).paddingBottom(4),
+                ),
+              ),
+            if (isLoading && comics.isEmpty && kindFilter != 'novel')
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (filteredComics.isEmpty)
+            else if (filteredComics.isEmpty && filteredNovels.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
                   child: Text(
-                    comics.isEmpty ? "No history".tl : "No matching history".tl,
+                    comics.isEmpty && novels.isEmpty
+                        ? "No history".tl
+                        : "No matching history".tl,
                     style: ts.s16,
                   ),
                 ),
               )
             else
-              for (var entry in groupedFilteredComics.entries) ...[
+              for (var (group, groupComics, groupNovels) in _groups) ...[
                 SliverToBoxAdapter(
                   child: Text(
-                    entry.key.tl,
+                    group.tl,
                     style: ts.s16,
                   ).paddingHorizontal(16).paddingTop(12).paddingBottom(4),
                 ),
+                if (groupNovels.isNotEmpty)
+                  SliverGrid(
+                    gridDelegate: SliverGridDelegateWithComics(),
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) => _NovelHistoryTile(
+                        book: groupNovels[i],
+                        onTap: multiSelectMode
+                            ? null
+                            : () => openNovel(context, groupNovels[i]),
+                        onLongPress: multiSelectMode
+                            ? null
+                            : () => _showNovelMenu(groupNovels[i]),
+                      ),
+                      childCount: groupNovels.length,
+                    ),
+                  ),
+                if (groupComics.isNotEmpty)
                 SliverGridComics(
-                  comics: entry.value,
+                  comics: groupComics,
                   selections: selectedItems,
                   enableContextMenu: !multiSelectMode,
                   onLongPressed: null,
@@ -660,5 +769,129 @@ class _HistoryPageState extends State<HistoryPage>
       res += "Page @page".tlParams({"page": h.page});
     }
     return res;
+  }
+}
+
+/// 歷史頁的一本小說：大小、排法和漫畫格子一樣（跟著「詳細／簡略」顯示設定）。
+class _NovelHistoryTile extends StatelessWidget {
+  const _NovelHistoryTile({
+    required this.book,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final Novel book;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  Widget _cover(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: context.colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: NovelKindBadge(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: NovelCover(
+                path: NovelManager().coverPathOf(book),
+                title: book.title,
+              ),
+            ),
+            if (book.percent > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  value: book.percent.clamp(0.0, 1.0),
+                  minHeight: 3,
+                  backgroundColor: Colors.black26,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brief = appdata.settings['comicDisplayMode'] == 'brief';
+    if (brief) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Column(
+          children: [
+            Expanded(child: SizedBox(width: double.infinity, child: _cover(context))),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+              child: Text(
+                book.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w500),
+              ),
+            ),
+          ],
+        ).paddingHorizontal(6).paddingVertical(8),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = (constraints.maxHeight - 28).clamp(0.0, double.infinity);
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onTap,
+            onLongPress: onLongPress,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 14, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: height * 0.68, child: _cover(context)),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          book.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w500),
+                        ),
+                        if (book.author.isNotEmpty)
+                          Text(
+                            book.author,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: context.colorScheme.onSurfaceVariant),
+                          ).paddingTop(2),
+                        const Spacer(),
+                        Text(
+                          '小說 · ${novelProgressText(book)}',
+                          style: TextStyle(
+                              fontSize: 12, color: context.colorScheme.outline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

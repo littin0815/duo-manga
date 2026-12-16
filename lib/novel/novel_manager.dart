@@ -47,6 +47,8 @@ class NovelManager with ChangeNotifier {
   Future<void> ensureInit() => _init ??= _doInit().then((_) {
         // 修好以前書源規則壞掉時存成整頁 HTML 的書名、簡介、封面（背景跑，不擋開啟）
         Future.delayed(const Duration(seconds: 3), repairOnlineBooks);
+        // 進度改成照整本書的字數算：以前存的重算一次
+        Future.delayed(const Duration(seconds: 4), recomputePercents);
       });
 
   Future<void> _doInit() async {
@@ -275,6 +277,7 @@ class NovelManager with ChangeNotifier {
     Directory dir, {
     NovelImportProgress? onProgress,
     bool copy = true,
+    Set<String> skip = const {},
   }) async {
     await ensureInit();
     final groups = <String, List<File>>{};
@@ -282,7 +285,8 @@ class NovelManager with ChangeNotifier {
     Future<void> walk(Directory d, String? group) async {
       final entries = await d.list().toList();
       for (final e in entries) {
-        if (e is File && isNovelFile(e.name)) {
+        // [skip]：已經當成漫畫匯入的 EPUB
+        if (e is File && isNovelFile(e.name) && !skip.contains(e.path)) {
           if (group == null) {
             rootFiles.add(e);
           } else {
@@ -617,6 +621,121 @@ class NovelManager with ChangeNotifier {
     _notifyTimer = Timer(const Duration(seconds: 2), notifyListeners);
   }
 
+  // ---------- 整本書的進度 ----------
+
+  final _weights = <String, List<int>>{};
+
+  /// 每一段的份量（大約的字數，插圖一張算 50 字），算整本書的進度用。
+  /// 網路書還沒抓的章節不知道多長，回傳 null（每章當一樣長）。
+  Future<List<int>?> sectionWeights(Novel book) async {
+    final n = book.sections.length;
+    final cached = _weights[book.id];
+    if (cached != null && cached.length == n) return cached;
+    List<int>? w;
+    if (book.format == NovelFormat.txt) {
+      w = [for (final s in book.sections) s.end - s.start < 1 ? 1 : s.end - s.start];
+    } else if (book.format == NovelFormat.epub) {
+      final file = File(FilePath.join(bookDir(book), 'weights2.json'));
+      try {
+        if (await file.exists()) {
+          final list = [
+            for (final e in jsonDecode(await file.readAsString()) as List) (e as num).toInt(),
+          ];
+          if (list.length == n) w = list;
+        }
+      } catch (_) {}
+      if (w == null) {
+        final refs = [for (final s in book.sections) s.ref];
+        if (isLinked(book)) {
+          final src = await _source(book);
+          if (src is EpubBook) w = [for (final r in refs) _textWeight(src.read(r))];
+        } else {
+          final path = filePathOf(book);
+          w = await Isolate.run(() {
+            final eb = EpubBook.open(File(path).readAsBytesSync());
+            return [for (final r in refs) _textWeight(eb.read(r))];
+          });
+        }
+        if (w != null) {
+          try {
+            await file.writeAsString(jsonEncode(w));
+          } catch (_) {}
+        }
+      }
+    }
+    if (w == null) return null;
+    _weights[book.id] = w;
+    return w;
+  }
+
+  static int _textWeight(Uint8List? bytes) {
+    if (bytes == null) return 1;
+    final s = utf8.decode(bytes, allowMalformed: true);
+    final images = RegExp(r'<(img|image)\b', caseSensitive: false).allMatches(s).length;
+    final text = s
+        .replaceAll(RegExp(r'<head[\s\S]*?</head>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<[^>]*>'), '')
+        .replaceAll(RegExp(r'&[a-zA-Z#0-9]+;'), ' ')
+        .replaceAll(RegExp(r'\s+'), '');
+    final w = text.length + images * 50;
+    return w < 1 ? 1 : w;
+  }
+
+  /// 整本書讀了多少：前面各段的字數，加上這一段讀到的比例 [within]（0～1）。
+  /// 沒有 [weights] 時每段當一樣長。
+  static double bookPercent(Novel book, int section, double within, List<int>? weights) {
+    final n = book.sections.length;
+    if (n == 0) return 0;
+    final s = section.clamp(0, n - 1);
+    final w = within.clamp(0.0, 1.0);
+    if (weights == null || weights.length != n) return ((s + w) / n).clamp(0.0, 1.0);
+    var total = 0, before = 0;
+    for (var i = 0; i < n; i++) {
+      total += weights[i];
+      if (i < s) before += weights[i];
+    }
+    if (total <= 0) return ((s + w) / n).clamp(0.0, 1.0);
+    return ((before + weights[s] * w) / total).clamp(0.0, 1.0);
+  }
+
+  bool _recomputing = false;
+
+  /// 以前的進度是每段當一樣長算的（或插圖算的字數不同）：照字數重算一次（只做一次）。
+  Future<void> recomputePercents() async {
+    if (_recomputing) return;
+    _recomputing = true;
+    try {
+      await ensureInit();
+      final marker = File(FilePath.join(root, '.percent_by_text2'));
+      if (await marker.exists()) return;
+      var changed = false;
+      for (final r in _db.select(
+          "select id from books where read_at is not null and format != ? and $_notPreview",
+          [NovelFormat.online.name])) {
+        final book = findBook(r['id'] as String);
+        if (book == null || book.sections.isEmpty) continue;
+        try {
+          final w = await sectionWeights(book);
+          if (w == null) continue;
+          final s = book.section.clamp(0, book.sections.length - 1);
+          // 段內的位置：offset 是這一段的第幾個字
+          final within = book.percent >= 1 ? 1.0 : book.offset / w[s];
+          final p = book.percent >= 1 ? 1.0 : bookPercent(book, s, within, w);
+          if ((p - book.percent).abs() < 0.001) continue;
+          book.percent = p;
+          _db.execute('update books set percent = ? where id = ?', [p, book.id]);
+          changed = true;
+        } catch (e) {
+          Log.warning('Novel', 'Recompute percent ${book.title} failed: $e');
+        }
+      }
+      await marker.writeAsString('1');
+      if (changed) notifyListeners();
+    } finally {
+      _recomputing = false;
+    }
+  }
+
   // ---------- 內容 ----------
 
   final _cache = <String, Object>{}; // id -> EpubBook 或 String（TXT 全文）
@@ -944,6 +1063,76 @@ class NovelManager with ChangeNotifier {
     } finally {
       _repairing = false;
     }
+  }
+
+  /// 書架上（不含暫存）有沒有這本網路書；有的話回傳那本。
+  Future<Novel?> findOnline(String sourceUrl, String bookUrl) async {
+    await ensureInit();
+    final id = _seriesByKey('online:$sourceUrl|$bookUrl');
+    if (id != null) {
+      final s = findSeries(id);
+      if (s != null && s.books.isNotEmpty) return s.books.first;
+    }
+    // 整套加入的書，套書的 key 不是這本：看每本的 source.json
+    for (final r in _db.select(
+        'select id from books where format = ? and $_notPreview', [NovelFormat.online.name])) {
+      final b = findBook(r['id'] as String);
+      if (b == null) continue;
+      try {
+        final m = await onlineMeta(b);
+        if (m['sourceUrl'] == sourceUrl && m['bookUrl'] == bookUrl) return b;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  /// 網路書重新抓目錄（網站出了新章節）。閱讀進度留在同一章。
+  /// 回傳多了幾章（可能是 0 或負的）。
+  Future<int> updateOnlineToc(Novel book) async {
+    final manager = NovelSourceManager();
+    await manager.ensureLoaded();
+    final meta = await onlineMeta(book);
+    final source = manager.find(meta['sourceUrl']?.toString() ?? '');
+    if (source == null) throw '找不到這本書的書源（可能已經刪掉了）';
+    final info = OnlineBook.fromJson(source, meta);
+    final chapters =
+        await manager.webBook(source).toc(info).timeout(const Duration(seconds: 90));
+    if (chapters.where((c) => !c.isVolume).isEmpty) throw '目錄是空的';
+    final oldRefs = [for (final s in book.sections) s.ref];
+    final newRefs = [for (final c in chapters) c.isVolume ? '' : c.url];
+    int count(List<String> refs) => refs.where((r) => r.isNotEmpty).length;
+    final curRef = book.section < oldRefs.length ? oldRefs[book.section] : '';
+    var section = curRef.isEmpty ? -1 : newRefs.indexOf(curRef);
+    final sameChapter = section >= 0;
+    if (!sameChapter) section = book.section.clamp(0, newRefs.length - 1);
+    // 只是後面多了章節：章節快取（用第幾章存）還能用
+    var prefix = newRefs.length >= oldRefs.length;
+    for (var i = 0; prefix && i < oldRefs.length; i++) {
+      if (oldRefs[i] != newRefs[i]) prefix = false;
+    }
+    final hasVolume = chapters.any((c) => c.isVolume);
+    _db.execute(
+      'update books set sections = ?, toc = ?, section = ?, offset = ? where id = ?',
+      [
+        jsonEncode([for (final r in newRefs) NovelSection(ref: r).toJson()]),
+        jsonEncode([
+          for (var i = 0; i < chapters.length; i++)
+            NovelTocEntry(chapters[i].title, i,
+                    depth: hasVolume && !chapters[i].isVolume ? 1 : 0)
+                .toJson(),
+        ]),
+        section,
+        sameChapter ? book.offset : 0,
+        book.id,
+      ],
+    );
+    if (!prefix) {
+      final cache = Directory(FilePath.join(bookDir(book), _chapterDir));
+      if (await cache.exists()) await cache.delete(recursive: true);
+    }
+    _cache.remove(book.id);
+    notifyListeners();
+    return count(newRefs) - count(oldRefs);
   }
 
   /// 線上書的來源資訊（source.json）。

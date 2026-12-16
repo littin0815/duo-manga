@@ -39,7 +39,9 @@ import 'package:venera/pages/reading_statistics_page.dart';
 import 'package:venera/pages/search_page.dart';
 import 'package:venera/pages/translated_comics_page.dart';
 import 'package:venera/utils/data_sync.dart';
+import 'package:venera/utils/epub_comic.dart';
 import 'package:venera/utils/import_comic.dart';
+import 'package:venera/utils/io.dart';
 import 'package:venera/utils/tags_translation.dart';
 import 'package:venera/utils/translations.dart';
 
@@ -1375,15 +1377,16 @@ class _LocalState extends State<_Local> {
     );
   }
 
-  void import() {
-    showDialog(
-      barrierDismissible: false,
-      context: App.rootContext,
-      builder: (context) {
-        return const ImportComicsWidget();
-      },
-    );
-  }
+  void import() => showImportDialog();
+}
+
+/// 匯入對話框（漫畫和小說共用，會自動判斷是哪一種）。
+void showImportDialog() {
+  showDialog(
+    barrierDismissible: false,
+    context: App.rootContext,
+    builder: (context) => const ImportComicsWidget(),
+  );
 }
 
 class _LocalImportButton extends StatelessWidget {
@@ -1499,8 +1502,8 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
   @override
   Widget build(BuildContext context) {
     String info = [
-      "Select comic files (cbz, zip, 7z, cb7, pdf, or .venera_comics).".tl,
-      "Select a folder; single/multiple will be detected.".tl,
+      '選一個檔案：漫畫（cbz、zip、7z、cb7、pdf、.venera_comics）或小說（EPUB、TXT），會自動判斷。',
+      '選一個資料夾：會自動判斷是漫畫還是小說、一本還是多本。小說資料夾裡每個子資料夾是一套書。',
       "Select an EhViewer database and a download folder.".tl,
       "Scan the current local path and restore the local database.".tl,
     ][type];
@@ -1513,7 +1516,7 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
 
     return ContentDialog(
       dismissible: !loading,
-      title: "Import Comics".tl,
+      title: '匯入漫畫／小說',
       content: loading
           ? SizedBox(width: 600, height: height, child: _buildProgress())
           : RadioGroup<int>(
@@ -1540,6 +1543,7 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
                   if (type == 0 || type == 1)
                     ListTile(
                       title: Text("Add to favorites".tl),
+                      subtitle: const Text('只用在漫畫'),
                       trailing: Select(
                         current: selectedFolder,
                         values: folders,
@@ -1554,7 +1558,7 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
                   if (!App.isIOS && !App.isMacOS && (type == 0 || type == 1))
                     CheckboxListTile(
                       enabled: true,
-                      title: Text("Copy to app local path".tl),
+                      title: const Text('複製到 App 的本機儲存目錄'),
                       value: copyToLocalFolder,
                       onChanged: (v) {
                         setState(() {
@@ -1624,7 +1628,7 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
     bool result;
     try {
       result = switch (type) {
-        0 => await importer.files(),
+        0 => await _importFile(importer),
         1 => await _importFolderWithConfirm(importer),
         2 => await importer.ehViewer(),
         3 => await importer.localDownloads(),
@@ -1647,6 +1651,71 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
     }
   }
 
+  /// 選一個檔案：EPUB／TXT 進小說書架，其他照漫畫匯入。
+  Future<bool> _importFile(ImportComic importer) async {
+    final picked = await selectFile(ext: [
+      'cbz', 'zip', '7z', 'cb7', 'pdf', 'venera_comics', 'epub', 'txt', //
+    ]);
+    if (picked == null) return false;
+    final file = File(picked.path);
+    if (picked.path.toLowerCase().endsWith('.epub')) {
+      // 只有圖片的 EPUB 是漫畫：轉成 cbz 照漫畫匯入
+      final dialog = showLoadingDialog(App.rootContext,
+          allowCancel: false, barrierDismissible: false, message: '檢查是漫畫還是小說…');
+      final cbz = await epubComicToCbz(file);
+      dialog.close();
+      if (cbz != null) {
+        try {
+          return await importer.cbzFile(cbz);
+        } finally {
+          await deleteEpubComicTemp(cbz);
+        }
+      }
+    }
+    if (NovelManager.isNovelFile(picked.path)) {
+      final n = await importNovels(App.rootContext, file: file);
+      return n != null;
+    }
+    return importer.fileAt(file);
+  }
+
+  /// 資料夾裡（含子資料夾）只有圖片的 EPUB 先當漫畫匯入；回傳這些 EPUB 的路徑
+  /// （匯入小說時跳過），和資料夾裡還剩幾個小說檔。
+  Future<(Set<String>, int)> _importEpubComics(ImportComic importer, Directory dir) async {
+    final files = <File>[];
+    await for (final e in dir.list(recursive: true)) {
+      if (e is File && NovelManager.isNovelFile(e.name)) files.add(e);
+    }
+    final epubs = files.where((f) => f.name.toLowerCase().endsWith('.epub')).toList();
+    final comics = <String>{};
+    if (epubs.isEmpty) return (comics, files.length);
+    final out = Directory(FilePath.join(
+        App.cachePath, 'epub_comic_${DateTime.now().microsecondsSinceEpoch}'));
+    final dialog = showLoadingDialog(App.rootContext,
+        allowCancel: false, barrierDismissible: false, withProgress: true,
+        message: '檢查是漫畫還是小說…');
+    try {
+      for (var i = 0; i < epubs.length; i++) {
+        dialog.setProgress(i / epubs.length);
+        dialog.setMessage('檢查是漫畫還是小說 ${i + 1} / ${epubs.length}\n${epubs[i].name}');
+        final cbz = await epubComicToCbz(epubs[i], outDir: out.path);
+        if (cbz != null) comics.add(epubs[i].path);
+      }
+    } finally {
+      dialog.close();
+    }
+    if (comics.isNotEmpty) {
+      try {
+        await importer.multipleCbzFromDir(out);
+      } finally {
+        try {
+          await out.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+    return (comics, files.length - comics.length);
+  }
+
   Future<bool> _importFolderWithConfirm(ImportComic importer) async {
     final r = await importer.inspectFolder();
     if (r == null) return false;
@@ -1657,29 +1726,12 @@ class _ImportComicsWidgetState extends State<ImportComicsWidget> {
       return importer.multipleCbzFromDir(r.dir);
     }
     if (r.kind == 'novel') {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => ContentDialog(
-          title: '這是小說資料夾',
-          content: const Text(
-            '這個資料夾裡是 EPUB／TXT 小說，不是漫畫。\n'
-            '要匯入到「本機 → 小說」書架嗎？（每個子資料夾是一套書）',
-          ).paddingHorizontal(16),
-          actions: [
-            Button.text(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text("Cancel".tl),
-            ),
-            Button.filled(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('匯入小說'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return false;
-      // 跟著上面「複製到 App 本機路徑」的勾選
-      final n = await importNovels(App.rootContext, dir: r.dir, copy: importer.copyToLocal);
+      // 只有圖片的 EPUB 先照漫畫匯入，剩下的匯入小說書架
+      final (comics, left) = await _importEpubComics(importer, r.dir);
+      if (left == 0) return comics.isNotEmpty;
+      // 小說資料夾：直接匯入小說書架，跟著上面「複製到 App 本機路徑」的勾選
+      final n = await importNovels(App.rootContext,
+          dir: r.dir, copy: importer.copyToLocal, skip: comics);
       return n != null;
     }
     bool asMulti = r.guessMulti;
