@@ -103,6 +103,21 @@ class NovelManager with ChangeNotifier {
         time int not null
       );
     ''');
+    // 收藏的資料夾（和漫畫收藏一樣分類用；放的是第一層的套書或單本）
+    _db.execute('''
+      create table if not exists folders (
+        name text primary key,
+        pos int not null
+      );
+    ''');
+    _db.execute('''
+      create table if not exists folder_items (
+        folder text not null,
+        series_id text not null,
+        time int not null,
+        primary key (folder, series_id)
+      );
+    ''');
     _ready = true;
     // 上次「閱讀（不加入書架）」沒清掉的暫存書
     for (final r in _db.select("select id from series where key like 'preview:%'")) {
@@ -122,6 +137,7 @@ class NovelManager with ChangeNotifier {
       await Directory(FilePath.join(root, bid)).delete(recursive: true).catchError((_) => Directory(''));
     }
     _db.execute('delete from series where id = ?', [id]);
+    _db.execute('delete from folder_items where series_id = ?', [id]);
   }
 
   bool get isReady => _ready;
@@ -1123,6 +1139,94 @@ class NovelManager with ChangeNotifier {
       ? (_db.select('select count(*) as c from read_later r join books b on b.id = r.id')
           .first['c'] as int)
       : 0;
+
+  // ---------- 收藏／本機 ----------
+
+  /// 整套都是網路書：放在「收藏」；有匯入的檔案就算「本機」。
+  static bool isOnlineSeries(NovelSeries s) =>
+      s.books.isNotEmpty && s.books.every((b) => b.format == NovelFormat.online);
+
+  /// 「本機」：匯入的小說（照書櫃的順序）。
+  List<NovelSeries> localSeries() => [
+        for (final s in allSeries())
+          if (!isOnlineSeries(s)) s,
+      ];
+
+  /// 「本機」有幾本（主畫面「本機」的數字用）。
+  int get localBookCount => _ready
+      ? (_db.select(
+              'select count(*) as c from books where $_notPreview and series_id in '
+              '(select series_id from books where format != ?)',
+              [NovelFormat.online.name]).first['c'] as int)
+      : 0;
+
+  /// 收藏的資料夾名稱（照排好的順序）。
+  List<String> get folderNames => _ready
+      ? [for (final r in _db.select('select name from folders order by pos, name')) r['name'] as String]
+      : const [];
+
+  /// 「收藏」：[folder] 為 null 時是全部（網路書，加上放進資料夾的書）；
+  /// 否則是那個資料夾裡的。順序和書櫃一樣。
+  List<NovelSeries> favoriteSeries([String? folder]) {
+    if (!_ready) return const [];
+    final ids = {
+      for (final r in folder == null
+          ? _db.select('select series_id from folder_items')
+          : _db.select('select series_id from folder_items where folder = ?', [folder]))
+        r['series_id'] as String,
+    };
+    return [
+      for (final s in allSeries())
+        if (ids.contains(s.id) || (folder == null && isOnlineSeries(s))) s,
+    ];
+  }
+
+  /// 這套放在哪些資料夾。
+  Set<String> foldersOf(String seriesId) => _ready
+      ? {
+          for (final r in _db.select('select folder from folder_items where series_id = ?', [seriesId]))
+            r['folder'] as String,
+        }
+      : const {};
+
+  /// 新增資料夾；名稱空白或已經有了回傳 false。
+  bool createFolder(String name) {
+    name = name.trim();
+    if (!_ready || name.isEmpty || folderNames.contains(name)) return false;
+    final pos = _db.select('select coalesce(max(pos), -1) + 1 as p from folders').first['p'] as int;
+    _db.execute('insert into folders (name, pos) values (?, ?)', [name, pos]);
+    notifyListeners();
+    return true;
+  }
+
+  bool renameFolder(String from, String to) {
+    to = to.trim();
+    if (!_ready || to.isEmpty || from == to || folderNames.contains(to)) return false;
+    _db.execute('update folders set name = ? where name = ?', [to, from]);
+    _db.execute('update folder_items set folder = ? where folder = ?', [to, from]);
+    notifyListeners();
+    return true;
+  }
+
+  /// 刪除資料夾（裡面的書不會被刪）。
+  void deleteFolder(String name) {
+    if (!_ready) return;
+    _db.execute('delete from folders where name = ?', [name]);
+    _db.execute('delete from folder_items where folder = ?', [name]);
+    notifyListeners();
+  }
+
+  /// 把這套放進／拿出資料夾。
+  void setInFolder(String seriesId, String folder, bool on) {
+    if (!_ready) return;
+    if (on) {
+      _db.execute('insert or ignore into folder_items (folder, series_id, time) values (?, ?, ?)',
+          [folder, seriesId, DateTime.now().millisecondsSinceEpoch]);
+    } else {
+      _db.execute('delete from folder_items where folder = ? and series_id = ?', [folder, seriesId]);
+    }
+    notifyListeners();
+  }
 
   /// 書架上（不含暫存）所有的網路書（追更用）。
   List<Novel> onlineBooks() => [

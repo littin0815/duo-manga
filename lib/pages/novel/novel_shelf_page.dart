@@ -11,6 +11,7 @@ import 'package:venera/novel/novel_manager.dart';
 import 'package:venera/novel/novel_models.dart';
 import 'package:venera/pages/home_page.dart' show showImportDialog;
 import 'package:venera/pages/novel/novel_detail_page.dart';
+import 'package:venera/pages/novel/novel_favorites_page.dart';
 import 'package:venera/pages/novel/novel_reader_page.dart';
 import 'package:venera/pages/novel/novel_source_page.dart';
 import 'package:venera/utils/io.dart';
@@ -115,7 +116,7 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
   void _reload() {
     if (!mounted) return;
     setState(() {
-      _series = NovelManager().allSeries();
+      _series = NovelManager().localSeries();
       _loading = false;
     });
   }
@@ -178,7 +179,18 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
       showSeriesMenu(context, _series[to]);
       return;
     }
-    if (from != to) NovelManager().moveSeries(from, to);
+    if (from == to) return;
+    // 這頁只有匯入的書：換算成整個書櫃的位置
+    final ids = [for (final s in NovelManager().allSeries()) s.id];
+    final a = ids.indexOf(_series[to].id);
+    final b = to + 1 < _series.length
+        ? ids.indexOf(_series[to + 1].id)
+        : to > 0
+            ? ids.indexOf(_series[to - 1].id)
+            : a;
+    if (a < 0 || b < 0) return;
+    // 放到下一本的前面（是最後一本時放到上一本的後面）
+    NovelManager().moveSeries(a, to + 1 < _series.length ? (b > a ? b - 1 : b) : (b > a ? b : b + 1));
   }
 
   void _openSeries(NovelSeries s) {
@@ -309,7 +321,7 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
         children: [
           Icon(Icons.menu_book_outlined, size: 56, color: context.colorScheme.outline),
           const SizedBox(height: 12),
-          const Text('還沒有小說'),
+          const Text('還沒有匯入的小說'),
           const SizedBox(height: 4),
           Text('支援 EPUB、TXT；整個資料夾匯入時，每個子資料夾是一套書',
               style: TextStyle(color: context.colorScheme.outline, fontSize: 13)),
@@ -520,6 +532,14 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
       ),
       MenuEntry(
         group: MenuGroup.organize,
+        icon: Icons.folder_outlined,
+        text: NovelManager().foldersOf(s.id).isEmpty
+            ? '加入資料夾…'
+            : '資料夾：${NovelManager().foldersOf(s.id).join('、')}',
+        onClick: () => picked = 'folder',
+      ),
+      MenuEntry(
+        group: MenuGroup.organize,
         icon: Icons.library_add_outlined,
         text: s.isSingle ? '加入其他套書…' : '整套併入其他套書…',
         onClick: () => picked = 'move',
@@ -546,6 +566,10 @@ Future<void> showSeriesMenu(BuildContext context, NovelSeries s) async {
     final on = !NovelManager().isReadLater(id);
     NovelManager().setReadLater(id, on);
     if (context.mounted) context.showMessage(message: on ? '已加入稍後閱讀' : '已移出稍後閱讀');
+    return;
+  }
+  if (action == 'folder') {
+    await pickNovelFolders(context, s);
     return;
   }
   if (action == 'open') {

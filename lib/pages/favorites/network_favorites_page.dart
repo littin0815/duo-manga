@@ -228,9 +228,12 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
       leading: context
             .findAncestorStateOfType<_FavoritesPageState>()!
             .folderButton(context),
-      title: GestureDetector(
-        onTap: _FavoritesLayout.isDocked(context) ? null : showFolders,
-        child: Text(widget.data.title),
+      title: _FavoritesPageState.titleWithKind(
+        context,
+        GestureDetector(
+          onTap: _FavoritesLayout.isDocked(context) ? null : showFolders,
+          child: Text(widget.data.title),
+        ),
       ),
     );
 
@@ -238,9 +241,12 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
       leading: context
             .findAncestorStateOfType<_FavoritesPageState>()!
             .folderButton(context),
-      title: GestureDetector(
-        onTap: _FavoritesLayout.isDocked(context) ? null : showFolders,
-        child: Text(widget.data.title),
+      title: _FavoritesPageState.titleWithKind(
+        context,
+        GestureDetector(
+          onTap: _FavoritesLayout.isDocked(context) ? null : showFolders,
+          child: Text(widget.data.title),
+        ),
       ),
     );
 

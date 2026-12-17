@@ -286,11 +286,11 @@ class _NovelDetailPageState extends State<NovelDetailPage> {
         spacing: 8,
         runSpacing: 8,
         children: [
-          const NovelActionButton(
+          NovelActionButton(
             icon: Icons.bookmark_border_rounded,
             activeIcon: Icons.bookmark_rounded,
             isActive: true,
-            text: '在書架',
+            text: book.format == NovelFormat.online ? '已收藏' : '在本機',
           ),
           NovelActionButton(
             icon: Icons.bookmark_add_outlined,

@@ -1185,7 +1185,7 @@ class _LocalState extends State<_Local> {
   void _loadNovels() {
     if (!mounted) return;
     setState(() {
-      novels = NovelManager().allSeries().take(_previewCount).toList();
+      novels = NovelManager().localSeries().take(_previewCount).toList();
     });
   }
 
@@ -1322,7 +1322,7 @@ class _LocalState extends State<_Local> {
                     const SizedBox(width: 12),
                     _HomeSectionTitle(
                       title: 'Local'.tl,
-                      count: count + NovelManager().bookCount,
+                      count: count + NovelManager().localBookCount,
                     ),
                     _LocalImportButton(onPressed: import),
                     if (_hasImages)

@@ -2021,10 +2021,13 @@ extension on _DualScreenSecondaryAppState {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               children: [
                 _pill('全部', tab!.folder == null,
-                    () => _sendGesture('shelfFolder', -1, 0), size: 12),
+                    () => _sendGesture(tab.novel ? 'shelfNovelFolder' : 'shelfFolder', -1, 0),
+                    size: 12),
                 for (var i = 0; i < folders.length; i++)
                   _pill(folders[i], tab.folder == folders[i],
-                      () => _sendGesture('shelfFolder', i.toDouble(), 0), size: 12),
+                      () => _sendGesture(tab.novel ? 'shelfNovelFolder' : 'shelfFolder',
+                          i.toDouble(), 0),
+                      size: 12),
               ],
             ),
           ),

@@ -583,10 +583,10 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
       if (read) {
         await readNovel(book);
       } else {
-        context.showMessage(message: '已加入書架');
+        context.showMessage(message: '已加入收藏');
       }
     } catch (e) {
-      if (mounted) context.showMessage(message: '加入書架失敗：$e');
+      if (mounted) context.showMessage(message: '加入收藏失敗：$e');
     } finally {
       if (mounted) setState(() => _adding = false);
     }
@@ -732,7 +732,7 @@ class _NovelOnlineBookPageState extends State<NovelOnlineBookPage> {
             activeIcon: Icons.bookmark_rounded,
             isActive: shelf != null,
             isLoading: _adding,
-            text: shelf != null ? '在書架' : '加入書架',
+            text: shelf != null ? '已收藏' : '加入收藏',
             // 在書架上：打開書架上那本的詳情頁；還沒：加入（先按「閱讀」讀過的進度會留著）
             onPressed: shelf != null
                 ? () => context.to(() => NovelDetailPage(book: shelf))
@@ -852,7 +852,7 @@ class _NovelOnlineSetPageState extends State<NovelOnlineSetPage> {
     setState(() => _adding = false);
     final ok = done - failed.length;
     if (failed.isEmpty) {
-      context.showMessage(message: '已把整套 $ok 卷加入書架');
+      context.showMessage(message: '已把整套 $ok 卷加入收藏');
     } else {
       showDialog<void>(
         context: context,
@@ -893,14 +893,14 @@ class _NovelOnlineSetPageState extends State<NovelOnlineSetPage> {
                         const SizedBox(height: 4),
                         Text('整套 ${set.volumes.length} 卷 · ${set.range}', style: TextStyle(color: scheme.outline, fontSize: 13)),
                         const SizedBox(height: 4),
-                        Text('這個網站把每一卷放成一本書，加入書架後會疊成一套。',
+                        Text('這個網站把每一卷放成一本書，加入收藏後會疊成一套。',
                             style: TextStyle(color: scheme.outline, fontSize: 12)),
                         const SizedBox(height: 12),
                         FilledButton.icon(
                           autofocus: true,
                           onPressed: _adding ? null : _addAll,
                           icon: const Icon(Icons.library_add_outlined),
-                          label: const Text('整套加入書架'),
+                          label: const Text('整套加入收藏'),
                         ),
                       ],
                     ),

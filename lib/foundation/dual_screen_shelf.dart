@@ -39,6 +39,27 @@ class DualScreenShelf {
   /// 收藏分頁要顯示的資料夾；null 是全部。
   static const _folderSetting = 'dualShelfFolder';
 
+  /// 小說分頁要顯示的：null 全部、收藏、本機，或收藏的資料夾名稱。
+  static const _novelFolderSetting = 'dualShelfNovelFolder';
+  static const _novelFav = '\u0001fav', _novelLocal = '\u0001local';
+
+  /// 小說分頁的選項（另一個螢幕顯示的名稱），前兩個固定是收藏、本機。
+  static List<String> get _novelFolderOptions =>
+      [_novelFav, _novelLocal, ...NovelManager().folderNames];
+
+  static String _novelFolderLabel(String f) => switch (f) {
+        _novelFav => '收藏',
+        _novelLocal => '本機',
+        _ => f,
+      };
+
+  static String? get _novelFolder {
+    final f = appdata.settings[_novelFolderSetting];
+    if (f is! String) return null;
+    // 資料夾被刪掉或改名了就回到全部
+    return _novelFolderOptions.contains(f) ? f : null;
+  }
+
   /// 最近閱讀裡被隱藏的漫畫。
   static const _hiddenSetting = 'dualShelfHidden';
 
@@ -354,7 +375,13 @@ class DualScreenShelf {
     try {
       await NovelManager().ensureInit();
       // 隱藏的拿掉；連點 8 下小說分頁時放在最上面
-      final all = NovelManager().allSeries();
+      final nf = _novelFolder;
+      final all = switch (nf) {
+        null => NovelManager().allSeries(),
+        _novelFav => NovelManager().favoriteSeries(),
+        _novelLocal => NovelManager().localSeries(),
+        _ => NovelManager().favoriteSeries(nf),
+      };
       final hiddenNovel = _hiddenNovel;
       _novels = [
         if (_revealNovel) ...all.where((s) => hiddenNovel.contains(s.id)),
@@ -395,7 +422,14 @@ class DualScreenShelf {
         {
           'title': '小說',
           'kind': 'novel',
-          'empty': '還沒有小說\n在「本機」頁切到「小說」匯入',
+          'empty': switch (_novelFolder) {
+            null => '還沒有小說\n在「本機」頁切到「小說」匯入',
+            _novelFav => '還沒有收藏的網路小說',
+            _novelLocal => '還沒有匯入的小說',
+            _ => '這個資料夾還沒有書',
+          },
+          'folders': [for (final f in _novelFolderOptions) _novelFolderLabel(f)],
+          'folder': _novelFolder == null ? null : _novelFolderLabel(_novelFolder!),
           'items': [
             for (final s in _novels)
               {
@@ -553,6 +587,14 @@ class DualScreenShelf {
         _reveal = false;
         _revealFav = false;
         _revealNovel = false;
+        unawaited(_refresh());
+      case 'shelfNovelFolder':
+        // 小說分頁：dx 是選項的位置（收藏、本機、各資料夾），-1 是全部
+        final index = arg('dx');
+        final options = _novelFolderOptions;
+        appdata.settings[_novelFolderSetting] =
+            index >= 0 && index < options.length ? options[index] : null;
+        appdata.saveData();
         unawaited(_refresh());
       case 'shelfFolder':
         // dx 是資料夾在清單裡的位置，-1 是全部

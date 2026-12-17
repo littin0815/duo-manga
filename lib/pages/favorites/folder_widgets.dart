@@ -256,9 +256,12 @@ class _FavoritesOverviewState extends State<_FavoritesOverview> {
               ? AppbarStyle.shadow
               : AppbarStyle.blur,
           leading: favPage.folderButton(context),
-          title: GestureDetector(
-            onTap: favPage.onTitleTap(context),
-            child: Text("Favorites".tl),
+          title: _FavoritesPageState.titleWithKind(
+            context,
+            GestureDetector(
+              onTap: favPage.onTitleTap(context),
+              child: Text("Favorites".tl),
+            ),
           ),
           actions: [
             Tooltip(

@@ -604,9 +604,12 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage>
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
             leading: favPage.folderButton(context),
-            title: GestureDetector(
-              onTap: favPage.onTitleTap(context),
-              child: Text(title),
+            title: _FavoritesPageState.titleWithKind(
+              context,
+              GestureDetector(
+                onTap: favPage.onTitleTap(context),
+                child: Text(title, overflow: TextOverflow.ellipsis),
+              ),
             ),
             actions: [
               Tooltip(

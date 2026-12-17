@@ -12,6 +12,7 @@ import 'package:venera/foundation/comic_collection_store.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/consts.dart';
+import 'package:venera/foundation/content_kind.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/favorites_meta.dart';
 import 'package:venera/foundation/history.dart';
@@ -23,6 +24,7 @@ import 'package:venera/foundation/res.dart';
 import 'package:venera/network/download.dart';
 import 'package:venera/network/cache.dart';
 import 'package:venera/pages/comic_details_page/comic_page.dart';
+import 'package:venera/pages/novel/novel_favorites_page.dart';
 import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/ext.dart';
@@ -134,7 +136,18 @@ class _FavoritesPageState extends State<FavoritesPage> {
     }
     sidebarHidden = appdata.implicitData['favoriteSidebarHidden'] == true;
     if (folder != null && !isNetwork) _revealFolder(folder!);
+    ContentKind.novel.addListener(_onKind);
     super.initState();
+  }
+
+  void _onKind() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    ContentKind.novel.removeListener(_onKind);
+    super.dispose();
   }
 
   void setFolder(bool isNetwork, String? folder) {
@@ -227,6 +240,8 @@ class _FavoritesPageState extends State<FavoritesPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 小說模式：小說的收藏（跟著全 App 的「漫畫／小說」切換）
+    if (ContentKind.novel.value) return const NovelFavoritesPage();
     return LayoutBuilder(
       builder: (context, constraints) {
         var canDock =
@@ -325,6 +340,19 @@ class _FavoritesPageState extends State<FavoritesPage> {
         color: context.colorScheme.primary,
         onPressed: () => showFolders(context),
       ),
+    );
+  }
+
+  /// 標題前面放「漫畫／小說」切換；資料夾側欄開著時切換鈕在側欄上，這裡就不放。
+  static Widget titleWithKind(BuildContext context, Widget title) {
+    if (_FavoritesLayout.isDocked(context)) return title;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const KindSwitch(),
+        const SizedBox(width: 16),
+        Flexible(child: title),
+      ],
     );
   }
 

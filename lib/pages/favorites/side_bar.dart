@@ -107,12 +107,16 @@ class _LeftBarState extends State<_LeftBar> {
                 ],
               ),
             ).paddingTop(context.padding.top),
+          // 和其他頁一樣的「漫畫／小說」切換
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+                12, widget.inDrawer ? 4 : context.padding.top + 10, 12, 4),
+            child: const Align(alignment: Alignment.centerLeft, child: KindSwitch()),
+          ),
           Expanded(
             child: ListView.builder(
               key: const ValueKey('favorite_folder_list'),
-              padding: widget.inDrawer
-                  ? EdgeInsets.zero
-                  : EdgeInsets.only(top: context.padding.top),
+              padding: EdgeInsets.zero,
               itemCount: local.length + networkFolders.length + 3,
               itemBuilder: (context, index) {
                 if (index == 0) return buildLocalTitle();
