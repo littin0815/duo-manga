@@ -241,7 +241,18 @@ class DualScreen {
       unawaited(_send({'loading': true, 'background': background}));
     }
     try {
-      final (pixels, width, height) = await decodeImage(provider);
+      // 另一個螢幕用不到原圖的解析度：先縮到螢幕大小的兩倍以內再解碼，
+      // 不然高解析度掃描圖的像素有幾十 MB，傳過去時會把記憶體用光而閃退。
+      final box = math.max(otherWidth, otherHeight) * 2;
+      final (pixels, width, height) = await decodeImage(
+        ResizeImage(
+          provider,
+          width: box > 0 ? box : 2560,
+          height: box > 0 ? box : 2560,
+          policy: ResizeImagePolicy.fit,
+          allowUpscaling: false,
+        ),
+      );
       if (request != _request) return;
       final spanRect = span?.call(
         Size(width.toDouble(), height.toDouble()),
@@ -356,11 +367,40 @@ class DualScreen {
       stream.removeListener(listener);
     }
     try {
+      image = _limitPixels(image);
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (data == null) throw 'Empty image data';
       return (data.buffer.asUint8List(), image.width, image.height);
     } finally {
       image.dispose();
+    }
+  }
+
+  /// 傳給另一個螢幕的像素上限（約 32 MB）。超過就等比例縮小，
+  /// 例如很長的條漫只限制寬度時，高度仍可能大到讓 App 記憶體不足。
+  static const _maxPixels = 8 * 1024 * 1024;
+
+  /// 圖片像素太多時畫成一張較小的圖（會釋放原圖）；沒超過就原樣傳回。
+  static ui.Image _limitPixels(ui.Image image) {
+    final pixels = image.width * image.height;
+    if (pixels <= _maxPixels) return image;
+    final scale = math.sqrt(_maxPixels / pixels);
+    final w = math.max(1, (image.width * scale).floor());
+    final h = math.max(1, (image.height * scale).floor());
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint()..filterQuality = FilterQuality.medium,
+    );
+    final picture = recorder.endRecording();
+    try {
+      final small = picture.toImageSync(w, h);
+      image.dispose();
+      return small;
+    } finally {
+      picture.dispose();
     }
   }
 
