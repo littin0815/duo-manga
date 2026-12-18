@@ -1073,18 +1073,6 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
             onPressed: context.reader.toggleDualSpan,
           ),
         ),
-      // 一次翻兩頁：配對和漫畫原本的跨頁對不上時，錯開一頁
-      if (context.reader.twoPageTurn)
-        Tooltip(
-          message: "偏移一頁（對齊跨頁）",
-          child: IconButton(
-            icon: const Icon(Icons.auto_stories),
-            onPressed: () {
-              context.reader.shiftTwoPagePairing();
-              update();
-            },
-          ),
-        ),
       if (DualScreen.available &&
           context.reader.mode.isGallery &&
           context.reader.dualSpan)
@@ -1179,6 +1167,19 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       icon: const Icon(Icons.last_page),
     );
 
+    // 偏移上一頁：放在「上一章」那一端，箭頭和跳章節按鈕同方向。
+    // 右到左閱讀時上一章在右端，否則在左端。
+    final prevPageButton = Tooltip(
+      message: context.reader.twoPageTurn ? "偏移上一頁（對齊跨頁）" : "上一頁",
+      child: IconButton.filledTonal(
+        onPressed: () {
+          context.reader.shiftTwoPagePairingBack();
+          update();
+        },
+        icon: Icon(isReversed ? Icons.chevron_right : Icons.chevron_left),
+      ),
+    );
+
     final pageIndicator = GestureDetector(
       onTap: showPageJumpDialog,
       child: Container(
@@ -1204,8 +1205,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           children: [
             const SizedBox(width: 8),
             prevChapterButton,
+            if (!isReversed) prevPageButton,
             Expanded(child: buildSlider()),
             pageIndicator,
+            if (isReversed) prevPageButton,
             nextChapterButton,
             const SizedBox(width: 8),
           ],
@@ -1241,7 +1244,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
               const kMinSliderWidth = 120.0;
               final fits =
                   constrains.maxWidth -
-                      (buttons.length + 2) * 48 -
+                      (buttons.length + 3) * 48 -
                       74 -
                       8 >=
                   kMinSliderWidth;
@@ -1252,8 +1255,10 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
                         children: [
                           const SizedBox(width: 4),
                           prevChapterButton,
+                          if (!isReversed) prevPageButton,
                           Expanded(child: buildSlider()),
                           pageIndicator,
+                          if (isReversed) prevPageButton,
                           nextChapterButton,
                           ...buttons,
                           const SizedBox(width: 4),

@@ -1366,6 +1366,8 @@ class _NovelReaderPageState extends State<NovelReaderPage>
                 IconButton.filled(
                   tooltip: _speaking ? '暫停' : '播放',
                   iconSize: 32,
+                  // 全 App 的圖標色會蓋過實心按鈕的前景色，圖標就和底色一樣看不見
+                  style: IconButton.styleFrom(foregroundColor: cs.onPrimary),
                   onPressed: _togglePlay,
                   icon: Icon(_speaking ? Icons.pause : Icons.play_arrow),
                 ),

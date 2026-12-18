@@ -1418,19 +1418,17 @@ abstract mixin class _ReaderLocation {
     return toPage(page - 1);
   }
 
-  /// 一次翻兩頁時把上下屏的配對錯開一頁（例如 1-2 變 2-3），對齊漫畫原本的跨頁。
-  /// 之後照樣兩頁一翻，配對就一直維持錯開後的樣子。在最後一頁時改往回一頁。
-  void shiftTwoPagePairing() {
-    if (!_twoPageTurn) return;
-    final target = _validatePage(page + 1)
-        ? page + 1
-        : _validatePage(page - 1)
-            ? page - 1
-            : null;
-    if (target == null) return;
+  /// 偏移上一頁：一次翻兩頁時把上下屏的配對往前錯開一頁（例如 3-4 變 2-3），
+  /// 對齊漫畫原本的跨頁；之後照樣兩頁一翻，配對維持錯開後的樣子。
+  /// 一次只翻一頁、或已在章節第一頁時，就是一般的往前翻（會接到上一章）。
+  void shiftTwoPagePairingBack() {
+    if (!_twoPageTurn || !_validatePage(page - 1)) {
+      if (!toPrevPage()) toPrevChapter(toLastPage: true);
+      return;
+    }
     // 偏移用滑動動畫，不用翻書動畫
     _slideNextTurn = true;
-    toPage(target);
+    toPage(page - 1);
     _slideNextTurn = false;
   }
 
