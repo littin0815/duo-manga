@@ -739,11 +739,12 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   settingKey: "splitWidePages",
                   optionTranslation: {
                     "off": "Off".tl,
+                    "auto": "Auto (follow reading direction)".tl,
                     "rightFirst": "Right half first".tl,
                     "leftFirst": "Left half first".tl,
                   },
                   help:
-                      "Cuts a landscape page, usually two pages scanned as one, down the middle and shows each half on a screen of its own. Only applies with one image per screen. For comics read right to left, choose \"Right half first\"."
+                      "Cuts a landscape page, usually two pages scanned as one, down the middle and shows each half on a screen of its own. Only applies with one image per screen. \"Auto\" cuts only when two screens are side by side, in the reading direction."
                           .tl,
                   onChanged: () {
                     widget.onChanged?.call("splitWidePages");
@@ -778,11 +779,12 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   settingKey: "splitWidePages",
                   optionTranslation: {
                     "off": "Off".tl,
+                    "auto": "Auto (not split)".tl,
                     "rightFirst": "Right half on top".tl,
                     "leftFirst": "Left half on top".tl,
                   },
                   help:
-                      "Cuts a landscape page, usually two pages scanned as one, down the middle and stacks the halves so each fills the screen width. For comics read right to left, choose \"Right half on top\"."
+                      "Cuts a landscape page, usually two pages scanned as one, down the middle and stacks the halves so each fills the screen width. \"Auto\" keeps pages whole here."
                           .tl,
                   onChanged: () {
                     widget.onChanged?.call("splitWidePages");

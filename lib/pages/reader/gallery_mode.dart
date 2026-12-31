@@ -37,6 +37,7 @@ class _GalleryModeState extends State<_GalleryMode>
   @override
   void initState() {
     reader = context.reader;
+    _curl; // 先建立：沒翻過書就關閉時，不能等到 dispose 才建立
     controller = PageController(initialPage: reader.page);
     reader._imageViewController = this;
     Future.microtask(() {
@@ -343,7 +344,15 @@ class _GalleryModeState extends State<_GalleryMode>
       _probeImageSize(i);
       _measureImage(i);
     }
-    for (int i = startPage - 1; i <= startPage + preCacheCount; i++) {
+    // 切開跨頁又一次翻兩頁時，往前翻也要先知道前面的圖是不是跨頁
+    final pairs = reader._twoPageTurn && reader._layoutUsesWideImages;
+    final behind = pairs ? 2 : 1;
+    if (pairs) {
+      for (var i = startPage - behind - 1; i >= 1 && i >= startPage - 4; i--) {
+        _probeImageSize(getPageImagesRange(i).$1);
+      }
+    }
+    for (int i = startPage - behind; i <= startPage + preCacheCount; i++) {
       if (i == startPage ||
           i <= 0 ||
           i > totalPages ||
@@ -351,7 +360,7 @@ class _GalleryModeState extends State<_GalleryMode>
         continue;
       }
       final shouldPreCache =
-          i == startPage - 1 || (i > startPage && i <= startPage + decodeAhead);
+          i < startPage || i <= startPage + decodeAhead;
       _cachePage(i, shouldPreCache);
     }
   }
@@ -652,9 +661,26 @@ class _GalleryModeState extends State<_GalleryMode>
     _regroupPending = false;
     final oldPage = reader.page;
     final oldImages = getPageImagesRange(oldPage);
-    final oldHalf = reader.galleryLayout.halfOf(oldPage);
-    final newPage = reader.regroupGallery(backward: reader._turnedBack);
+    final oldLayout = reader.galleryLayout;
+    final oldHalf = oldLayout.halfOf(oldPage);
+    final oldOther = reader.dualOtherPage;
+    final oldLone = reader.isLonePage;
+    var newPage = reader.regroupGallery(backward: reader._turnedBack);
     if (newPage == null) return;
+    reader._lonePages.clear();
+    if (reader._twoPageTurn) {
+      final to = reader._pairing.afterRegroup(
+        oldLayout,
+        page: oldPage,
+        other: oldOther,
+        kept: newPage,
+        lone: oldLone,
+        backward: reader._turnedBack,
+        turned: reader._pairTurned,
+      );
+      newPage = to.page;
+      if (to.lone) reader._lonePages.add(newPage);
+    }
     // The page can keep its number with fewer images on it, or with half of
     // its image; the pager is rebuilt whenever the page being read changed
     // in any way.
@@ -679,6 +705,23 @@ class _GalleryModeState extends State<_GalleryMode>
     _releaseUnusedWatches();
     context.readerScaffold.update();
     _schedulePrecache(newPage);
+  }
+
+  /// 主畫面停在切開的圖放錯邊的那半頁（例如剛打開章節、剛開啟一次翻兩頁）
+  /// 時，移到另外半頁。有移動時回傳 true，會再重畫一次。
+  bool _alignPair() {
+    if (!reader._twoPageTurn ||
+        reader.isPageAnimating ||
+        reader._rippleTurnPending ||
+        reader.isOnChapterCommentsPage) {
+      return false;
+    }
+    final page = reader._pairing.align(reader.page);
+    if (page == reader.page) return false;
+    reader.page = page;
+    setState(() => _remountPager = true);
+    context.readerScaffold.update();
+    return true;
   }
 
   /// Moves the pairing on by one image at the page being read, or undoes the
@@ -760,7 +803,7 @@ class _GalleryModeState extends State<_GalleryMode>
     _scheduleRegroup(wakeFrame: false);
     if (DualScreen.available) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncDualScreen();
+        if (mounted && !_alignPair()) _syncDualScreen();
       });
     }
     final gallery = Listener(
@@ -993,8 +1036,7 @@ class _GalleryModeState extends State<_GalleryMode>
     }
     final half = reader.galleryLayout.halfOf(page);
     final childSize = half == null ? size : Size(size.width / 2, size.height);
-    final rightFirst = reader.galleryWidePageSplit == WidePageSplit.rightFirst;
-    final showsRight = rightFirst == (half == GalleryHalf.first);
+    final showsRight = _showsRightHalf(half);
     _releaseAfterBuild(provider);
     return PhotoViewGalleryPageOptions.customChild(
       controller: controller,
@@ -1020,10 +1062,15 @@ class _GalleryModeState extends State<_GalleryMode>
     );
   }
 
+  /// 切開的圖，[half] 是右半邊嗎（照「拆分雙頁」選的先後）。
+  bool _showsRightHalf(GalleryHalf? half) =>
+      (reader.galleryWidePageSplit == WidePageSplit.rightFirst) ==
+      (half == GalleryHalf.first);
+
   /// 雙屏當成一本書攤開：閱讀方向開頭那一邊的螢幕放較前面的那一頁
   /// （左到右時左邊、右到左時右邊、上下疊時上面）。主畫面放前一頁時，另一個
-  /// 螢幕顯示下一張圖；否則顯示上一張圖。章節頭尾沒有相鄰的圖、或在評論頁時，
-  /// 另一個螢幕留空。
+  /// 螢幕顯示下一頁；否則顯示上一頁。切開的圖左右半頁各算一頁。章節頭尾沒有
+  /// 相鄰的圖、湊不成一組、或在評論頁時，另一個螢幕留空。
   void _syncDualScreen() {
     if (!DualScreen.available) return;
     final background = reader.readerBackgroundColor.toARGB32();
@@ -1036,8 +1083,8 @@ class _GalleryModeState extends State<_GalleryMode>
       DualScreen.clear(background: background);
       return;
     }
-    final (start, end) = getPageImagesRange(page);
     if (reader.dualSpanActive) {
+      final (start, _) = getPageImagesRange(page);
       // 跨屏：另一個螢幕顯示同一張圖的另一段
       final provider = _createImageProviderFromKey(
         images[start],
@@ -1055,8 +1102,9 @@ class _GalleryModeState extends State<_GalleryMode>
       );
       return;
     }
-    final other = reader.dualMainFirst ? end : start - 1;
-    if (other < 0 || other >= images.length) {
+    final otherPage = reader.dualOtherPage;
+    final other = otherPage == null ? -1 : getPageImagesRange(otherPage).$1;
+    if (otherPage == null || other >= images.length) {
       DualScreen.clear(background: background);
       return;
     }
@@ -1065,6 +1113,7 @@ class _GalleryModeState extends State<_GalleryMode>
       context,
       other + 1,
     );
+    final half = reader.galleryLayout.halfOf(otherPage);
     // 跨屏翻頁：新的一頁和翻頁指令一起送，下屏同步翻它那一半
     final flip = _pendingFlip;
     _pendingFlip = null;
@@ -1073,6 +1122,7 @@ class _GalleryModeState extends State<_GalleryMode>
       provider,
       background: background,
       flip: flip,
+      rightHalf: half == null ? null : _showsRightHalf(half),
     );
   }
 
@@ -1580,9 +1630,9 @@ class _GalleryModeState extends State<_GalleryMode>
         keyRepeatTimer = null;
       }
       if (forward == true) {
-        reader.toPage(reader.page + 1);
+        reader.turnByArrowKey(true);
       } else if (forward == false) {
-        reader.toPage(reader.page - 1);
+        reader.turnByArrowKey(false);
       }
     }
     if (event is KeyRepeatEvent && keyRepeatTimer == null) {
@@ -1595,9 +1645,9 @@ class _GalleryModeState extends State<_GalleryMode>
             timer.cancel();
             return;
           } else if (forward == true) {
-            reader.toPage(reader.page + 1);
+            reader.turnByArrowKey(true);
           } else if (forward == false) {
-            reader.toPage(reader.page - 1);
+            reader.turnByArrowKey(false);
           }
         },
       );

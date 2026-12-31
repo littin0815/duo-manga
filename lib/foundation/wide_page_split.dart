@@ -15,7 +15,14 @@ enum WidePageSplit {
   /// Left half first.
   leftFirst;
 
-  static WidePageSplit fromSetting(Object? value) => switch (value) {
+  /// [auto] is what the default 'auto' means where the page is shown: the
+  /// gallery follows the reading direction with two screens side by side;
+  /// elsewhere nothing is cut.
+  static WidePageSplit fromSetting(
+    Object? value, {
+    WidePageSplit auto = off,
+  }) => switch (value) {
+    'auto' => auto,
     'rightFirst' => rightFirst,
     'leftFirst' => leftFirst,
     _ => off,

@@ -15,6 +15,11 @@ void main() {
       expect(WidePageSplit.fromSetting('off'), WidePageSplit.off);
       expect(WidePageSplit.fromSetting(null), WidePageSplit.off);
       expect(WidePageSplit.fromSetting(true), WidePageSplit.off);
+      expect(WidePageSplit.fromSetting('auto'), WidePageSplit.off);
+      expect(
+        WidePageSplit.fromSetting('auto', auto: WidePageSplit.leftFirst),
+        WidePageSplit.leftFirst,
+      );
     });
 
     test('cuts landscape pages only', () {

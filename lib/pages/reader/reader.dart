@@ -34,6 +34,7 @@ import 'package:venera/foundation/dual_screen.dart';
 import 'package:venera/foundation/dual_screen_shelf.dart';
 import 'package:venera/foundation/eink_screen.dart';
 import 'package:venera/foundation/favorites.dart';
+import 'package:venera/foundation/dual_page_pairing.dart';
 import 'package:venera/foundation/gallery_layout.dart';
 import 'package:venera/foundation/gamepad.dart';
 import 'package:venera/foundation/gallery_page_shifts.dart';
@@ -648,6 +649,14 @@ class _ReaderState extends State<Reader>
         rtl: mode == ReaderMode.galleryRightToLeft,
       );
 
+  /// 兩個螢幕像書一樣左右攤開（直拿）；橫拿時是上下疊著。
+  bool get dualSideBySide =>
+      DualScreen.available &&
+      switch (DualScreen.otherEdge(dualTurns)) {
+        HingeEdge.left || HingeEdge.right => true,
+        HingeEdge.top || HingeEdge.bottom => false,
+      };
+
   void cycleDualRotation() {
     setState(() {
       // 依序：不旋轉 → 逆轉 90°（3）→ 順轉 90°（1）→ 不旋轉
@@ -972,6 +981,12 @@ abstract mixin class _ImagePerPageHandler {
   /// Track if we were on the chapter comments page before orientation change
   bool _wasOnCommentsPage = false;
 
+  Set<int> get _lonePages;
+
+  bool get dualSpanActive;
+
+  bool get dualSideBySide;
+
   bool get isPortrait;
 
   int get page;
@@ -1044,13 +1059,20 @@ abstract mixin class _ImagePerPageHandler {
   final _imageSizes = <int, Size>{};
 
   /// How the gallery cuts landscape images, from the comic's settings.
-  WidePageSplit get galleryWidePageSplit => mode.isGallery
+  /// Not while one image spans both screens: it is shown whole there.
+  WidePageSplit get galleryWidePageSplit => mode.isGallery && !dualSpanActive
       ? WidePageSplit.fromSetting(
           appdata.settings.getReaderSetting(
             cid,
             type.sourceKey,
             'splitWidePages',
           ),
+          // 自動：兩個螢幕左右攤開時才切；先後和兩屏放頁的順序一致
+          auto: !dualSideBySide
+              ? WidePageSplit.off
+              : mode == ReaderMode.galleryRightToLeft
+              ? WidePageSplit.rightFirst
+              : WidePageSplit.leftFirst,
         )
       : WidePageSplit.off;
 
@@ -1073,6 +1095,7 @@ abstract mixin class _ImagePerPageHandler {
       _layoutImages = images;
       _wideImages.clear();
       _imageSizes.clear();
+      _lonePages.clear();
       _layout = null;
     }
   }
@@ -1327,6 +1350,7 @@ abstract mixin class _ReaderLocation {
   int get imagesPerPage;
   bool get dualSpanActive;
   bool get dualMainFirst;
+  GalleryLayout get galleryLayout;
   dynamic effectiveSetting(String key);
 
   int get maxChapter;
@@ -1391,14 +1415,7 @@ abstract mixin class _ReaderLocation {
     if (_imageViewController?.turnPage(true) == true) {
       return true;
     }
-    if (_twoPageTurn) {
-      if (_validatePage(page + 2)) return toPage(page + 2);
-      // 主畫面放後一頁時，另一個螢幕是前一頁，下一頁還沒看過：先翻一頁補上
-      if (!dualMainFirst && _validatePage(page + 1)) {
-        return toPage(page + 1);
-      }
-      return false;
-    }
+    if (_twoPageTurn) return _turnPair(_pairing.next(page, lone: isLonePage));
     return toPage(page + 1);
   }
 
@@ -1408,27 +1425,64 @@ abstract mixin class _ReaderLocation {
       return true;
     }
     if (_twoPageTurn) {
-      if (_validatePage(page - 2)) return toPage(page - 2);
-      // 主畫面放前一頁時，另一個螢幕是後一頁，前一頁還沒看過：先翻一頁補上
-      if (dualMainFirst && _validatePage(page - 1)) {
-        return toPage(page - 1);
-      }
-      return false;
+      return _turnPair(_pairing.previous(page, lone: isLonePage));
     }
     return toPage(page - 1);
+  }
+
+  /// 一次翻兩頁時哪兩頁放在一起。
+  DualPagePairing get _pairing => DualPagePairing(
+    galleryLayout,
+    mainFirst: dualMainFirst,
+    totalPages: totalPages,
+  );
+
+  /// 翻頁時單獨留下的頁：後面（或前面）緊接著兩頁掃在一起的圖，湊不成一組，
+  /// 另一個螢幕留空，不重複顯示看過的頁。
+  final _lonePages = <int>{};
+
+  bool get isLonePage => _lonePages.contains(page);
+
+  /// 目前這一組是一組一組翻過來的；剛打開或跳頁是 false。
+  bool _pairTurned = false;
+
+  bool _turnPair(({int page, bool lone})? to) {
+    if (to == null || !toPage(to.page, lone: to.lone)) return false;
+    _pairTurned = true;
+    return true;
+  }
+
+  /// 方向鍵：照原本一次錯開一頁；切開的圖不能只動半頁，這時翻整組。
+  void turnByArrowKey(bool forward) {
+    final target = forward ? page + 1 : page - 1;
+    if (_twoPageTurn && _pairing.align(target) == page) {
+      forward ? toNextPage() : toPrevPage();
+    } else {
+      toPage(target);
+    }
+  }
+
+  /// 主畫面是目前這一頁時，另一個螢幕該放的頁；null 是留空。
+  int? get dualOtherPage {
+    if (_twoPageTurn) return _pairing.companion(page, lone: isLonePage);
+    final other = dualMainFirst ? page + 1 : page - 1;
+    return other < 1 || other > galleryLayout.screenCount ? null : other;
   }
 
   /// 偏移上一頁：一次翻兩頁時把上下屏的配對往前錯開一頁（例如 3-4 變 2-3），
   /// 對齊漫畫原本的跨頁；之後照樣兩頁一翻，配對維持錯開後的樣子。
   /// 一次只翻一頁、或已在章節第一頁時，就是一般的往前翻（會接到上一章）。
   void shiftTwoPagePairingBack() {
-    if (!_twoPageTurn || !_validatePage(page - 1)) {
+    var target = page - 1;
+    // 主畫面是切開的後半頁：前半頁在另一個螢幕，要再往前一頁
+    if (_twoPageTurn && _pairing.align(target) == page) target--;
+    if (!_twoPageTurn || !_validatePage(target)) {
       if (!toPrevPage()) toPrevChapter(toLastPage: true);
       return;
     }
     // 偏移用滑動動畫，不用翻書動畫
     _slideNextTurn = true;
-    toPage(page - 1);
+    toPage(target);
     _slideNextTurn = false;
   }
 
@@ -1488,17 +1542,21 @@ abstract mixin class _ReaderLocation {
     view.toPage(page);
   }
 
-  bool toPage(int page) {
+  bool toPage(int page, {bool lone = false}) {
     // A chapter being loaded has no pager yet; the view still registered is
     // the disposed one of the chapter before.
     if (isLoading) return false;
     if (_validatePage(page)) {
+      // 跳到切開的圖的另外半頁時，兩個半頁仍然放在各自的螢幕
+      if (_twoPageTurn) page = _pairing.align(page);
       if (page == this.page && page != 1 && page != totalPages) {
         return false;
       }
       // Dropped while a ripple turn waits for its command. Reporting it as
       // handled keeps callers from switching chapter instead.
       if (_rippleTurnPending) return true;
+      lone ? _lonePages.add(page) : _lonePages.remove(page);
+      _pairTurned = false;
       final sweep = _rippleSweepTo(page);
       if (sweep != null) {
         unawaited(_turnWithRipple(page, sweep));
@@ -1571,6 +1629,7 @@ abstract mixin class _ReaderLocation {
           true) {
         return true;
       }
+      _pairTurned = false;
       chapter = c;
       page = 1;
       _jumpToLastPageOnLoad = toLastPage;

@@ -231,7 +231,9 @@ class DualScreen {
     required int background,
     Rect? Function(Size imageSize)? span,
     Map<String, Object?>? flip,
+    bool? rightHalf,
   }) async {
+    if (rightHalf != null) key = '$key:${rightHalf ? 'right' : 'left'}';
     if (!_open || _shownKey == key) return;
     _shownKey = key;
     epoch++;
@@ -247,11 +249,13 @@ class DualScreen {
       final (pixels, width, height) = await decodeImage(
         ResizeImage(
           provider,
-          width: box > 0 ? box : 2560,
+          // 只顯示半張時，整張圖可以寬一倍，切完才一樣清楚
+          width: (box > 0 ? box : 2560) * (rightHalf == null ? 1 : 2),
           height: box > 0 ? box : 2560,
           policy: ResizeImagePolicy.fit,
           allowUpscaling: false,
         ),
+        rightHalf: rightHalf,
       );
       if (request != _request) return;
       final spanRect = span?.call(
@@ -346,6 +350,7 @@ class DualScreen {
   static Future<(Uint8List, int, int)> decodeImage(
     ImageProvider provider, {
     Duration timeout = const Duration(seconds: 60),
+    bool? rightHalf,
   }) async {
     final completer = Completer<ui.Image>();
     final stream = provider.resolve(ImageConfiguration.empty);
@@ -367,12 +372,33 @@ class DualScreen {
       stream.removeListener(listener);
     }
     try {
+      if (rightHalf != null) image = _cropHalf(image, right: rightHalf);
       image = _limitPixels(image);
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (data == null) throw 'Empty image data';
       return (data.buffer.asUint8List(), image.width, image.height);
     } finally {
       image.dispose();
+    }
+  }
+
+  /// 只留圖片的左半或右半（會釋放原圖）；兩頁掃在一起的圖用。
+  static ui.Image _cropHalf(ui.Image image, {required bool right}) {
+    final w = math.max(1, image.width ~/ 2);
+    final h = image.height;
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawImage(
+      image,
+      Offset(right ? (w - image.width).toDouble() : 0, 0),
+      Paint(),
+    );
+    final picture = recorder.endRecording();
+    try {
+      final half = picture.toImageSync(w, h);
+      image.dispose();
+      return half;
+    } finally {
+      picture.dispose();
     }
   }
 
